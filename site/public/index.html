@@ -89,6 +89,46 @@
         margin: 0 0 20px;
         text-wrap: balance;
       }
+      h1 em {
+        font-style: normal;
+        color: var(--highlight-text);
+      }
+      .hdr {
+        display: grid;
+        grid-template-columns: 4.2em minmax(0, 1fr);
+        gap: 0 8px;
+        font: 0.78rem/1.6 var(--mono);
+        color: var(--soft);
+        margin: 0 0 8px;
+      }
+      .hdr dt,
+      .hdr dd {
+        margin: 0;
+        overflow-wrap: anywhere;
+      }
+      .read {
+        margin: 0;
+        border-top: 1px solid var(--line);
+        padding: 10px 16px;
+        font: 0.78rem/1.7 var(--mono);
+        color: var(--soft);
+      }
+      .pilot-note {
+        display: block;
+        margin-top: 12px;
+        font-size: 0.85rem;
+        color: var(--soft);
+        max-width: 36em;
+      }
+      .more {
+        max-width: 46em;
+        margin: 24px 0 0;
+        color: var(--soft);
+        font-size: 0.95rem;
+      }
+      .more strong {
+        color: var(--ink);
+      }
       .lede {
         font-size: 1.15rem;
         color: var(--soft);
@@ -352,16 +392,20 @@
     <main id="top" class="wrap">
       <div class="hero">
         <div>
-          <h1>A coordinator for your team, and the record it keeps.</h1>
+          <h1>Your team will never agree on one tool. <em>Everyone already has email.</em></h1>
           <p class="lede">
-            The ProgramOS agent answers your team's questions by email, from a git repository that is the team's
-            source of truth. It cites the file behind each answer. It writes down decisions, action items and open
+            ProgramOS is an open-source AI agent for project and program teams. Email it a question and it answers
+            from your team's git record, naming the source file. It writes down decisions, action items and open
             questions as they happen.
           </p>
           <div class="actions">
-            <a class="btn primary" href="https://github.com/vishalsachdev/programos">Clone it on GitHub</a>
-            <a class="btn" href="#start">How to start</a>
+            <a class="btn primary" href="https://github.com/vishalsachdev/programos/blob/main/docs/start-here.md">See how to pilot it</a>
+            <a class="btn" href="https://github.com/vishalsachdev/programos">Clone it on GitHub</a>
           </div>
+          <small class="pilot-note">
+            Before you invite colleagues, confirm
+            <a href="https://github.com/vishalsachdev/programos/blob/main/docs/data-handling.md">which services may receive and store project mail</a>.
+          </small>
           <p class="proof">
             The code is a close copy of a coordinator that has been tested in production with one program since April
             2026. It is open source under the MIT license.
@@ -371,18 +415,31 @@
         <figure class="exchange" aria-label="An example exchange with made-up content">
           <figcaption>Example exchange (made-up content)</figcaption>
           <div class="msg">
-            <p class="who">From a team member, by email</p>
-            <p>Did we decide who signs off on the vendor contract? I need to send it this week.</p>
+            <dl class="hdr">
+              <dt>From</dt>
+              <dd>a co-investigator, partner campus</dd>
+              <dt>To</dt>
+              <dd>project@your-unit.edu</dd>
+            </dl>
+            <p>Where did we land on the survey timeline? I missed the last two calls.</p>
           </div>
           <div class="msg">
-            <p class="who">From the coordinator</p>
+            <dl class="hdr">
+              <dt>From</dt>
+              <dd>project@your-unit.edu</dd>
+              <dt>Re</dt>
+              <dd>Where did we land on the survey timeline?</dd>
+            </dl>
             <p>
-              Yes. On March 4 the team decided that the operations lead signs contracts under the spending limit, and
-              the director signs above it.
+              On October 2 the team moved the survey launch to January 12, after the ethics board meeting.
               <span class="cite">discussions/DECISIONS.md</span>
             </p>
             <p>
-              One related question is still open: the spending limit for next year is not set.
+              Two items are open. The lab manager owns the pilot with ten respondents, due December 15.
+              <span class="cite">discussions/ACTION_ITEMS.md</span>
+            </p>
+            <p>
+              Nobody has answered whether the partner campus needs its own approval.
               <span class="cite">discussions/OPEN_QUESTIONS.md</span>
             </p>
           </div>
@@ -393,6 +450,16 @@
           </ul>
         </figure>
       </div>
+
+      <section id="why">
+        <p class="label">Why a record</p>
+        <h2>When the project lead changes, who remembers why the date moved?</h2>
+        <p class="intro">
+          A new lead can email the agent for the decision and check the file behind its answer. Colleagues on the
+          team's allowlist write to one address from their own mail. The agent records decisions, action items and
+          open questions in the team's git repository.
+        </p>
+      </section>
 
       <section id="what">
         <p class="label">What it does</p>
@@ -462,6 +529,17 @@
             <p>K-ai stays the source. This repository takes its changes through a repeatable export.</p>
           </div>
         </div>
+        <p class="more">
+          <strong>What runs there:</strong> K-ai runs email and Telegram.
+          <strong>Not yet run live:</strong> the mail intake service in this repository, Claude through Microsoft
+          Foundry (tested with stand-in servers only), sending through an institution's mail server by SMTP, and a
+          machine on Azure. The list is in
+          <a href="https://github.com/vishalsachdev/programos/blob/main/SPEC.md#11-where-the-guarantees-stop">SPEC.md, section 11</a>.
+        </p>
+        <p class="more">
+          <strong>At the University of Illinois?</strong>
+          <a href="https://github.com/vishalsachdev/programos/blob/main/docs/illinois/README.md">Start with the Illinois track.</a>
+        </p>
       </section>
 
       <section id="start">

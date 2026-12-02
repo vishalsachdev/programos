@@ -43,6 +43,18 @@
         outline: 2px solid var(--accent);
         outline-offset: 3px;
       }
+      .skip-link {
+        position: absolute;
+        z-index: 1;
+        top: 0.75rem;
+        inset-inline-start: 0.75rem;
+        padding: 0.5rem 0.75rem;
+        background: var(--paper);
+        transform: translateY(calc(-100% - 1rem));
+      }
+      .skip-link:focus {
+        transform: none;
+      }
       code {
         font-family: var(--mono);
         font-size: 0.88em;
@@ -376,6 +388,7 @@
     </style>
   </head>
   <body>
+    <a class="skip-link" href="#top">Skip to main content</a>
     <header class="top">
       <div class="wrap">
         <a class="mark" href="#top">ProgramOS</a>
@@ -389,7 +402,7 @@
       </div>
     </header>
 
-    <main id="top" class="wrap">
+    <main id="top" class="wrap" tabindex="-1">
       <div class="hero">
         <div>
           <h1>Your team will never agree on one tool. <em>Everyone already has email.</em></h1>

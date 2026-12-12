@@ -322,6 +322,53 @@ describe.each(['Cloudflare', 'Graph'])('%s intake', (source) => {
       expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
     });
 
+  if (source === 'Graph')
+    it('alerts the operator once per message the reader gave up on, naming only its ID and reason', async () => {
+      const graphId = 'AAMkAGUwNjQ4ZjIxLTQ3Y2Y8AAA=';
+      const received = '2026-12-12T16:00:00.000Z';
+      const fail = (body: unknown, secret = 'test-secret') =>
+        post('/graph-intake/failed', JSON.stringify(body), {
+          authorization: 'Bearer ' + secret,
+        });
+      expect(
+        (await fail({ id: graphId, reason: 'too-large', received }, 'wrong'))
+          .status,
+      ).toBe(401);
+      for (const bad of [
+        { id: graphId, reason: 'something-else', received },
+        { id: 'a\nb', reason: 'missing', received },
+        { id: '', reason: 'missing', received },
+        { id: 'a'.repeat(1025), reason: 'missing', received },
+        { id: graphId, reason: 'missing', received, subject: 'mail text' },
+        { id: graphId, reason: 'missing', received: 'yesterday' },
+        { id: graphId, reason: 'missing' },
+        [graphId, 'missing', received],
+      ])
+        expect((await fail(bad)).status).toBe(400);
+      expect(mocks.telegramFetch).not.toHaveBeenCalled();
+
+      expect(
+        (await fail({ id: graphId, reason: 'too-large', received })).status,
+      ).toBe(204);
+      expect(mocks.telegramFetch).toHaveBeenCalledOnce();
+      const text = JSON.parse(
+        String(mocks.telegramFetch.mock.calls[0][1]?.body),
+      ).text as string;
+      expect(text).toContain(graphId);
+      expect(text).toContain('too-large');
+      expect(text).toContain(received);
+
+      // A transient alert failure asks the reader to send it again.
+      mocks.telegramFetch.mockResolvedValueOnce(
+        new Response('', { status: 502 }),
+      );
+      expect(
+        (await fail({ id: graphId, reason: 'missing', received })).status,
+      ).toBe(503);
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
+    });
+
   it('accepts the payload for a plain question, points the agent at the Markdown copy, and skips a repeat', async () => {
     const payload = commitAsWorker('plain-question');
     const res = await deliver(payload);

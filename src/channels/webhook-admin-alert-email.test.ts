@@ -403,8 +403,9 @@ describe('webhook operator alerts with ADMIN_ALERT_ROUTE=email and no Telegram t
     // Every alert in the channel goes through alertAdmin: the two
     // high-attachment alerts, the sender-cap alert and its retry, the
     // routed-approval notice, provider delivery problems, the protected-path
-    // tripwire and the Box notification.
-    expect(source.match(/\balertAdmin\(/g)).toHaveLength(7);
+    // tripwire, the Box notification and a Graph message the reader stopped
+    // retrying.
+    expect(source.match(/\balertAdmin\(/g)).toHaveLength(8);
     expect(source).toContain('pingOwner: alertAdmin,');
   });
 });

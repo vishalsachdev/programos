@@ -153,6 +153,7 @@ export function openState(config: Config, initialize: boolean) {
       })();
     if (!db.prepare('SELECT 1 FROM sync WHERE identity=?').get(identity))
       throw new Error('Graph mailbox, start time or destination changed');
+    upgrade(db);
     const binding = createHash('sha256')
       .update(
         JSON.stringify([
@@ -171,4 +172,43 @@ export function openState(config: Config, initialize: boolean) {
     db.close();
     throw error;
   }
+}
+
+// Columns added after the first release (issue 110). State initialized
+// before them gains them here, with defaults that mean "nothing yet".
+const added: Record<string, string[]> = {
+  // delivered: count of messages delivered so far. floor: the receipt time
+  // below which processed IDs were forgotten, and mail is no longer accepted.
+  // pause: no message fetch before this time (Graph's Retry-After).
+  sync: [
+    'delivered INTEGER DEFAULT 0',
+    'floor INTEGER DEFAULT 0',
+    'pause INTEGER DEFAULT 0',
+  ],
+  // attempts: failures counted toward the limit. failures: all failures,
+  // for the delay. mark: `delivered` at the last try. since: first failure.
+  // failed: the reason, once retries ended. alerted: the host took the alert.
+  messages: [
+    'attempts INTEGER DEFAULT 0',
+    'failures INTEGER DEFAULT 0',
+    'mark INTEGER DEFAULT 0',
+    'since INTEGER',
+    'failed TEXT',
+    'alerted INTEGER DEFAULT 0',
+  ],
+};
+
+function upgrade(db: Database.Database) {
+  db.transaction(() => {
+    for (const [table, columns] of Object.entries(added)) {
+      const have = new Set(
+        (
+          db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]
+        ).map((c) => c.name),
+      );
+      for (const column of columns)
+        if (!have.has(column.split(' ')[0]))
+          db.exec(`ALTER TABLE ${table} ADD COLUMN ${column}`);
+    }
+  })();
 }

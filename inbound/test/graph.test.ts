@@ -1,3 +1,4 @@
+import Database from 'better-sqlite3';
 import { once } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -73,6 +74,9 @@ let requests: {
 }[];
 let now: number;
 let origin: string;
+let mimeStatus: number;
+let mimeFails: Set<string>;
+let mimeRetryAfter: string | undefined;
 const open = (init = false) =>
   new GraphReader(graphSettings(env), {
     initialize: init,
@@ -98,6 +102,9 @@ beforeEach(async () => {
   now = Date.parse('2026-12-12T16:00:00Z');
   requests = [];
   pages = [];
+  mimeStatus = 200;
+  mimeFails = new Set();
+  mimeRetryAfter = undefined;
   mime = fixture('plain-question.eml');
   let subscriptionBody: Record<string, unknown> = {};
   server = http
@@ -128,8 +135,15 @@ beforeEach(async () => {
         return;
       }
       if (url.endsWith('/$value')) {
-        res.writeHead(200, { 'Content-Type': 'text/plain' });
-        res.end(mime);
+        const failing = [...mimeFails].some((m) =>
+          url.includes('/messages/' + encodeURIComponent(m) + '/'),
+        );
+        const status = failing ? 500 : mimeStatus;
+        res.writeHead(status, {
+          'Content-Type': 'text/plain',
+          ...(mimeRetryAfter ? { 'Retry-After': mimeRetryAfter } : {}),
+        });
+        res.end(status === 200 ? mime : '');
         return;
       }
       const p = pages.shift() ?? page();
@@ -453,4 +467,270 @@ it('resumes the last saved page across a restart while a subscription is active'
   expect(requests.filter((r) => r.url.includes('$skiptoken'))).toHaveLength(2);
   expect(requests.filter((r) => r.method === 'POST')).toHaveLength(1);
   expect(net.hostCalls()).toHaveLength(1);
+});
+
+// Issue 110: a message that cannot be processed must end, once, with an
+// operator alert that holds only its Graph ID and a reason class.
+const hour = 3600000;
+const alerts = () =>
+  net.hostCalls().filter((c) => c.url.endsWith('/graph-intake/failed'));
+const received = new Date(Date.parse(start)).toISOString();
+const fetchesOf = (m: string) =>
+  messages().filter((r) =>
+    r.url.includes('/messages/' + encodeURIComponent(m) + '/'),
+  );
+const alertOk = (other: () => Response) => (c: { url: string }) =>
+  c.url.endsWith('/graph-intake/failed')
+    ? new Response(null, { status: 204 })
+    : other();
+async function ticks(n: number, step = 2 * hour) {
+  for (let i = 0; i < n; i++) {
+    await reader.tick();
+    now += step;
+  }
+}
+
+it.each([
+  [
+    'too-large',
+    () => {
+      mime = Buffer.alloc(10 * 1024 * 1024 + 1, 0x61);
+    },
+  ],
+  [
+    'empty',
+    () => {
+      mime = Buffer.alloc(0);
+    },
+  ],
+  [
+    'missing',
+    () => {
+      mimeStatus = 404;
+    },
+  ],
+  [
+    'refused',
+    () => {
+      net.host = alertOk(() => new Response('', { status: 422 }));
+    },
+  ],
+])(
+  'stops after three attempts on a %s message and sends one alert without mail content',
+  async (reason, setup) => {
+    setup();
+    pages.push(page([item]));
+    await ticks(6);
+    expect(fetchesOf(id)).toHaveLength(3);
+    expect(alerts().map((c) => c.body)).toEqual([{ id, reason, received }]);
+    expect(alerts()[0].headers.Authorization).toBe(
+      'Bearer test-webhook-secret',
+    );
+    await ticks(3);
+    expect(fetchesOf(id)).toHaveLength(3);
+    expect(alerts()).toHaveLength(1);
+  },
+);
+
+it('stops on bytes that keep changing after the first fetch', async () => {
+  pages.push(page([item]));
+  net.githubDown = true;
+  await ticks(1);
+  net.githubDown = false;
+  mime = fixture('routed-approval.eml');
+  await ticks(6);
+  expect(fetchesOf(id)).toHaveLength(4);
+  expect(alerts().map((c) => c.body)).toEqual([
+    { id, reason: 'changed', received },
+  ]);
+  expect(net.landed).toHaveLength(0);
+});
+
+it.each([
+  [
+    'Graph',
+    () => {
+      mimeStatus = 503;
+    },
+    () => {
+      mimeStatus = 200;
+    },
+  ],
+  [
+    'the private Git host',
+    () => {
+      net.githubDown = true;
+    },
+    () => {
+      net.githubDown = false;
+    },
+  ],
+  [
+    'the host webhook',
+    () => {
+      net.host = alertOk(() => new Response('', { status: 503 }));
+    },
+    () => {
+      net.host = () => Response.json({ ok: true });
+    },
+  ],
+])(
+  'a two-day outage of %s spends no attempts and tries one message per pass',
+  async (_service, down, up) => {
+    pages.push(
+      page(['m1', 'm2', 'm3'].map((m) => ({ id: m, receivedDateTime: start }))),
+    );
+    down();
+    for (let i = 0; i < 24; i++) {
+      const before = messages().length;
+      await reader.tick();
+      expect(messages().length - before).toBeLessThanOrEqual(1);
+      now += 2 * hour;
+    }
+    up();
+    await ticks(4);
+    expect(alerts()).toHaveLength(0);
+    for (const m of ['m1', 'm2', 'm3'])
+      expect(fetchesOf(m).length).toBeGreaterThan(1);
+    expect(
+      net.hostCalls().filter((c) => !c.url.includes('/graph-intake/')),
+    ).not.toHaveLength(0);
+  },
+);
+
+it('ends retries for one message that keeps failing while other mail is delivered', async () => {
+  mimeFails.add('stuck');
+  pages.push(page([{ id: 'stuck', receivedDateTime: start }]));
+  for (let i = 1; i <= 12; i++) {
+    await reader.tick();
+    now += 2 * hour;
+    pages.push(page([{ id: 'next' + i, receivedDateTime: start }]));
+  }
+  expect(fetchesOf('stuck')).toHaveLength(9);
+  expect(alerts().map((c) => c.body)).toEqual([
+    { id: 'stuck', reason: 'unavailable', received },
+  ]);
+});
+
+it('ends retries for a message that fails for seven days with no other delivery', async () => {
+  pages.push(page([item]));
+  net.host = alertOk(() => new Response('', { status: 503 }));
+  await ticks(8 * 12);
+  expect(alerts().map((c) => c.body)).toEqual([
+    { id, reason: 'not-acknowledged', received },
+  ]);
+  const seen = fetchesOf(id).length;
+  await ticks(3);
+  expect(fetchesOf(id)).toHaveLength(seen);
+});
+
+it('repeats an undelivered alert until the host takes it, then stays quiet', async () => {
+  mimeStatus = 404;
+  let alertUp = false;
+  net.host = (c) =>
+    c.url.endsWith('/graph-intake/failed')
+      ? new Response(null, { status: alertUp ? 204 : 503 })
+      : Response.json({ ok: true });
+  pages.push(page([item]));
+  await ticks(5);
+  expect(alerts().length).toBeGreaterThan(1);
+  alertUp = true;
+  await ticks(1);
+  const sent = alerts().length;
+  await ticks(3);
+  expect(alerts()).toHaveLength(sent);
+  expect(fetchesOf(id)).toHaveLength(3);
+});
+
+it('forgets processed IDs after 90 days and never accepts them again from a full rescan', async () => {
+  pages.push(page([item]));
+  await reader.tick();
+  expect(net.landed).toHaveLength(1);
+  now += 91 * 86400000;
+  await reader.tick();
+  reader.close();
+  const file = path.join(env.GRAPH_STATE_DIR, 'reader.db');
+  const db = new Database(file);
+  expect(db.prepare('SELECT count(*) AS n FROM messages').get()).toEqual({
+    n: 0,
+  });
+  db.close();
+  reader = open();
+  const fresh = new Date(now - 86400000).toISOString();
+  pages.push(
+    Response.json(
+      { error: { code: 'syncStateNotFound', message: 'expired' } },
+      { status: 400 },
+    ),
+    page([
+      item,
+      { id: 'old', receivedDateTime: '2026-11-19T14:59:59.999Z' },
+      { id: 'fresh', receivedDateTime: fresh },
+    ]),
+  );
+  await reader.tick();
+  expect(fetchesOf(id)).toHaveLength(1);
+  expect(fetchesOf('old')).toHaveLength(0);
+  expect(fetchesOf('fresh')).toHaveLength(1);
+});
+
+it('upgrades state that was initialized before retry limits', async () => {
+  reader.close();
+  const file = path.join(env.GRAPH_STATE_DIR, 'reader.db');
+  const db = new Database(file);
+  const { identity, binding } = db
+    .prepare('SELECT identity, binding FROM sync')
+    .get() as { identity: string; binding: string };
+  // The schema that pull request 108 created.
+  db.exec(`DROP TABLE sync; DROP TABLE messages;
+    CREATE TABLE sync (singleton INTEGER PRIMARY KEY CHECK (singleton=1),
+    identity TEXT NOT NULL, cursor TEXT, subscription TEXT, expiry INTEGER, renew INTEGER DEFAULT 0, binding TEXT);
+    CREATE TABLE messages(id TEXT PRIMARY KEY, received INTEGER NOT NULL, retry INTEGER DEFAULT 0, digest TEXT);
+    CREATE INDEX due ON messages(retry);`);
+  db.prepare('INSERT INTO sync(singleton,identity,binding) VALUES(1,?,?)').run(
+    identity,
+    binding,
+  );
+  db.prepare('INSERT INTO messages(id,received) VALUES(?,?)').run(
+    'queued',
+    Date.parse(start),
+  );
+  db.close();
+  reader = open();
+  mimeStatus = 404;
+  await ticks(4);
+  expect(fetchesOf('queued')).toHaveLength(3);
+  expect(alerts().map((c) => c.body)).toEqual([
+    { id: 'queued', reason: 'missing', received },
+  ]);
+});
+
+// https://learn.microsoft.com/en-us/graph/throttling-limits (Outlook: per app
+// and mailbox; honor Retry-After when Graph sends it).
+it('waits as long as Graph asks after a throttled fetch, without spending an attempt', async () => {
+  pages.push(page([item]));
+  mimeStatus = 429;
+  mimeRetryAfter = '600';
+  await reader.tick();
+  mimeStatus = 200;
+  now += 5 * 60000;
+  await reader.tick();
+  expect(fetchesOf(id)).toHaveLength(1);
+  now += 6 * 60000;
+  await reader.tick();
+  expect(fetchesOf(id)).toHaveLength(2);
+  expect(net.landed).toHaveLength(1);
+  expect(alerts()).toHaveLength(0);
+});
+
+it('raises the 90-day line only after a scan that spans passes has finished', async () => {
+  now += 100 * 86400000;
+  for (let i = 0; i < 20; i++)
+    pages.push(Response.json({ value: [], '@odata.nextLink': next }));
+  pages.push(page([item]));
+  await reader.tick();
+  expect(fetchesOf(id)).toHaveLength(0);
+  await reader.tick();
+  expect(fetchesOf(id)).toHaveLength(1);
+  expect(net.landed).toHaveLength(1);
 });

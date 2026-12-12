@@ -9007,10 +9007,10 @@ index dcfc99a3aae04f554770670008896535f14bff02..4af2c462e080e16e66490782ef11abdd
      alertFailures.push(err);
 diff --git a/src/channels/graph-report.ts b/src/channels/graph-report.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9694841326b2850f59d25f415ad8309fa92c2645
+index 0000000000000000000000000000000000000000..ebf9e26ebe53a1b72c5f3c78319bfc512d09bf7a
 --- /dev/null
 +++ b/src/channels/graph-report.ts
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,86 @@
 +import type { logDeliveryProblem } from '../audit-log.js';
 +import { getDatabase } from '../db.js';
 +import { outboundMessageId } from '../outbound-message-id.js';
@@ -9055,6 +9055,47 @@ index 0000000000000000000000000000000000000000..9694841326b2850f59d25f415ad8309f
 +    return outcome === 'write-failed' ? 503 : 200;
 +  }
 +  return 204;
++}
++
++// What each reason class from the Graph reader means (inbound/graph/delivery.ts).
++const graphReasons: Record<string, string> = {
++  'too-large': 'it is larger than the intake size limit',
++  empty: 'Graph returned it with no content',
++  missing: 'it is no longer in the mailbox',
++  changed: 'its content changed after the first try',
++  refused: 'the host refused the intake payload',
++  unavailable: 'Graph did not return it',
++  'not-acknowledged':
++    'the private Git host or this host did not acknowledge it',
++};
++
++// The reader stopped retrying one Graph message. Build the operator alert
++// from its ID, reason class and receipt time only: no mail content, and no
++// field the reader did not validate. Returns null for any other body.
++export function graphFailureAlert(body: unknown): string | null {
++  if (!body || typeof body !== 'object' || Array.isArray(body)) return null;
++  const { id, reason, received } = body as Record<string, unknown>;
++  if (
++    Object.keys(body).sort().join() !== 'id,reason,received' ||
++    typeof id !== 'string' ||
++    !/^[A-Za-z0-9_+=/-]{1,1024}$/.test(id) ||
++    typeof reason !== 'string' ||
++    !Object.hasOwn(graphReasons, reason) ||
++    typeof received !== 'string' ||
++    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(received) ||
++    new Date(received).toISOString() !== received
++  )
++    return null;
++  return (
++    'The Graph mailbox reader stopped retrying a message received ' +
++    received +
++    ' (' +
++    reason +
++    '): ' +
++    graphReasons[reason] +
++    '. The agent did not receive it. Find it in the shared mailbox and handle the request by hand. Graph message ID: ' +
++    id
++  );
 +}
 diff --git a/src/channels/web-chat-auth.test.ts b/src/channels/web-chat-auth.test.ts
 new file mode 100644
@@ -9253,10 +9294,10 @@ index a1d1e32cbb6d17c44a5b8fec947f4a5f949e2213..a0c6f7e0e17c4e04bf1f04011c0ddd4d
        return;
 diff --git a/src/channels/webhook-admin-alert-email.test.ts b/src/channels/webhook-admin-alert-email.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..d98efb79558859e7f297260e80f5c2198f4b1880
+index 0000000000000000000000000000000000000000..0b4fc0f83991d3dc8642699d3f492753159396ea
 --- /dev/null
 +++ b/src/channels/webhook-admin-alert-email.test.ts
-@@ -0,0 +1,410 @@
+@@ -0,0 +1,411 @@
 +import crypto from 'crypto';
 +import fs from 'fs';
 +import http from 'http';
@@ -9662,8 +9703,9 @@ index 0000000000000000000000000000000000000000..d98efb79558859e7f297260e80f5c219
 +    // Every alert in the channel goes through alertAdmin: the two
 +    // high-attachment alerts, the sender-cap alert and its retry, the
 +    // routed-approval notice, provider delivery problems, the protected-path
-+    // tripwire and the Box notification.
-+    expect(source.match(/\balertAdmin\(/g)).toHaveLength(7);
++    // tripwire, the Box notification and a Graph message the reader stopped
++    // retrying.
++    expect(source.match(/\balertAdmin\(/g)).toHaveLength(8);
 +    expect(source).toContain('pingOwner: alertAdmin,');
 +  });
 +});
@@ -10483,10 +10525,10 @@ index 0000000000000000000000000000000000000000..b12627d0ad57eee271a3e297701d6097
 +});
 diff --git a/src/channels/webhook-inbound-intake.test.ts b/src/channels/webhook-inbound-intake.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2de43b33ab445c155434e8e386c25efa0207b1b6
+index 0000000000000000000000000000000000000000..2687c91f29be9e670a1eb098e9098cd5233dd126
 --- /dev/null
 +++ b/src/channels/webhook-inbound-intake.test.ts
-@@ -0,0 +1,492 @@
+@@ -0,0 +1,539 @@
 +import crypto from 'crypto';
 +import { execFileSync } from 'child_process';
 +import fs from 'fs';
@@ -10807,6 +10849,53 @@ index 0000000000000000000000000000000000000000..2de43b33ab445c155434e8e386c25efa
 +      expect(
 +        text.match(/Delivery-Problem-ID:\*\* graph-ndr:provider-57/g),
 +      ).toHaveLength(1);
++      expect(onMessage).not.toHaveBeenCalled();
++      expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
++    });
++
++  if (source === 'Graph')
++    it('alerts the operator once per message the reader gave up on, naming only its ID and reason', async () => {
++      const graphId = 'AAMkAGUwNjQ4ZjIxLTQ3Y2Y8AAA=';
++      const received = '2026-12-12T16:00:00.000Z';
++      const fail = (body: unknown, secret = 'test-secret') =>
++        post('/graph-intake/failed', JSON.stringify(body), {
++          authorization: 'Bearer ' + secret,
++        });
++      expect(
++        (await fail({ id: graphId, reason: 'too-large', received }, 'wrong'))
++          .status,
++      ).toBe(401);
++      for (const bad of [
++        { id: graphId, reason: 'something-else', received },
++        { id: 'a\nb', reason: 'missing', received },
++        { id: '', reason: 'missing', received },
++        { id: 'a'.repeat(1025), reason: 'missing', received },
++        { id: graphId, reason: 'missing', received, subject: 'mail text' },
++        { id: graphId, reason: 'missing', received: 'yesterday' },
++        { id: graphId, reason: 'missing' },
++        [graphId, 'missing', received],
++      ])
++        expect((await fail(bad)).status).toBe(400);
++      expect(mocks.telegramFetch).not.toHaveBeenCalled();
++
++      expect(
++        (await fail({ id: graphId, reason: 'too-large', received })).status,
++      ).toBe(204);
++      expect(mocks.telegramFetch).toHaveBeenCalledOnce();
++      const text = JSON.parse(
++        String(mocks.telegramFetch.mock.calls[0][1]?.body),
++      ).text as string;
++      expect(text).toContain(graphId);
++      expect(text).toContain('too-large');
++      expect(text).toContain(received);
++
++      // A transient alert failure asks the reader to send it again.
++      mocks.telegramFetch.mockResolvedValueOnce(
++        new Response('', { status: 502 }),
++      );
++      expect(
++        (await fail({ id: graphId, reason: 'missing', received })).status,
++      ).toBe(503);
 +      expect(onMessage).not.toHaveBeenCalled();
 +      expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
 +    });
@@ -11419,7 +11508,7 @@ index 708ceba29cf8b9ef91b5dcd5619de69dfc4cec23..f51b5116dd7748a9b4158273315b8ddd
  
    beforeEach(() => {
 diff --git a/src/channels/webhook.ts b/src/channels/webhook.ts
-index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d607357ffe5 100644
+index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..53cc114baa42581c96e8a0fdad4d3b8d4ff08c7a 100644
 --- a/src/channels/webhook.ts
 +++ b/src/channels/webhook.ts
 @@ -27,6 +27,7 @@ import {
@@ -11434,7 +11523,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
  import { getHttpRoute } from './http-routes.js';
  import { handleGithubPushRequest } from './github-push-events.js';
  import { handleResendWebhookRequest } from './resend-events.js';
-+import { recordGraphReport } from './graph-report.js';
++import { graphFailureAlert, recordGraphReport } from './graph-report.js';
  import { recordDeliveryEvent } from '../email-delivery-check.js';
  import { isBoxNotification, senderDomain } from './box-notifications.js';
  import {
@@ -11583,7 +11672,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
            res.writeHead(401);
            res.end('Unauthorized');
            return;
-@@ -840,6 +850,15 @@ registerChannel('webhook', (opts) => {
+@@ -840,6 +850,36 @@ registerChannel('webhook', (opts) => {
            let activeQuota: { sender: string; windowStart: number } | undefined;
            try {
              const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -11596,10 +11685,31 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
 +              res.end();
 +              return;
 +            }
++            if (url.pathname === '/graph-intake/failed') {
++              // Reader-to-host only, behind the normal bearer check. The
++              // reader stopped retrying one message; tell the operator once.
++              const text = graphFailureAlert(body);
++              if (!text) {
++                res.writeHead(400);
++                res.end();
++                return;
++              }
++              const result = await alertAdmin(text);
++              if (result === 'failed-transient') {
++                res.writeHead(503);
++                res.end();
++                return;
++              }
++              if (result !== 'sent')
++                logger.warn({ result }, 'Graph failure alert was not sent');
++              res.writeHead(204);
++              res.end();
++              return;
++            }
              const {
                filename,
                subject,
-@@ -935,6 +954,31 @@ registerChannel('webhook', (opts) => {
+@@ -935,6 +975,31 @@ registerChannel('webhook', (opts) => {
                attachment_state === 'pending'
                  ? attachment_state
                  : undefined;
@@ -11631,7 +11741,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
              if (phase === 'accepted') {
                if (
                  attachmentCount === null ||
-@@ -965,6 +1009,12 @@ registerChannel('webhook', (opts) => {
+@@ -965,6 +1030,12 @@ registerChannel('webhook', (opts) => {
                  );
                  return;
                }
@@ -11644,7 +11754,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
                const receiptId =
                  (typeof message_id === 'string' &&
                    message_id.replace(/^<|>$/g, '')) ||
-@@ -1031,7 +1081,7 @@ registerChannel('webhook', (opts) => {
+@@ -1031,7 +1102,7 @@ registerChannel('webhook', (opts) => {
                const now = Date.now();
                if (now - lastBoxPingAt >= BOX_PING_DEBOUNCE_MS) {
                  lastBoxPingAt = now;
@@ -11653,7 +11763,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
                    `📦 Box update detected (from ${from}).\n` +
                      `Subject: ${emailSubject}\n` +
                      `→ Run a Box sync sweep to refresh Coordinator's course data.`,
-@@ -1079,7 +1129,7 @@ registerChannel('webhook', (opts) => {
+@@ -1079,7 +1150,7 @@ registerChannel('webhook', (opts) => {
                // "allowlist unavailable" failures — those aren't unauthorized
                // senders, just a failed read (see CLAUDE.md reliability note).
                if (access.reason === 'sender not on allowlist') {
@@ -11662,7 +11772,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
                  // A blocked **@example.edu** colleague gets one courteous
                  // reply instead of a silent drop. External/unknown senders
                  // stay silent (anti-backscatter). Deduped + skip automated.
-@@ -1088,14 +1138,17 @@ registerChannel('webhook', (opts) => {
+@@ -1088,14 +1159,17 @@ registerChannel('webhook', (opts) => {
                    key &&
                    isInstitutionSender(from) &&
                    !isLikelyAutomatedAddress(from) &&
@@ -11683,7 +11793,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
                    let isAuto = false;
                    if (raw_file_path) {
                      try {
-@@ -1139,6 +1192,33 @@ registerChannel('webhook', (opts) => {
+@@ -1139,6 +1213,33 @@ registerChannel('webhook', (opts) => {
                return;
              }
  
@@ -11717,7 +11827,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
              // (A missing sender never reaches this point when the allowlist
              // is available — canProcessEmailSender already rejected it above.)
              if (!allowlistState.available) {
-@@ -1187,6 +1267,14 @@ registerChannel('webhook', (opts) => {
+@@ -1187,6 +1288,14 @@ registerChannel('webhook', (opts) => {
              }
              processingEmails.add(dedupKey);
              activeDedupKey = dedupKey;
@@ -11732,7 +11842,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d60
  
              // Auto-reply / mailing-list loop detection. Drops Outlook OOO,
              // Gmail vacation, list expansions, autoresponders BEFORE we
-@@ -1711,7 +1799,7 @@ registerChannel('webhook', (opts) => {
+@@ -1711,7 +1820,7 @@ registerChannel('webhook', (opts) => {
      ) {
        const meta = emailMetadata.get(jid);
  

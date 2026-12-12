@@ -4,7 +4,34 @@ import { postToHost } from '../src/host.js';
 import { commit } from '../src/intake.js';
 import { DEFAULT_MAX_MESSAGE_BYTES, type Settings } from '../src/settings.js';
 
+// Why a message could not be processed. The first five are properties of
+// the message: retrying the same request gets the same answer. The last two
+// can be an outage of Graph, the private Git host or the host webhook.
+export const messageReasons = [
+  'too-large',
+  'empty',
+  'missing',
+  'changed',
+  'refused',
+] as const;
+export type Reason =
+  | (typeof messageReasons)[number]
+  | 'unavailable'
+  | 'not-acknowledged';
+
+export class GraphFailure extends Error {
+  // wait: milliseconds Graph asked the reader to pause (Retry-After).
+  constructor(
+    readonly reason: Reason,
+    readonly wait = 0,
+  ) {
+    super('Graph message ' + reason);
+  }
+}
+
 export async function readMime(response: Response) {
+  if (response.status === 404 || response.status === 410)
+    throw new GraphFailure('missing');
   if (response.status !== 200 || !response.body)
     throw new Error('MIME fetch failed');
   const chunks: Uint8Array[] = [];
@@ -15,13 +42,13 @@ export async function readMime(response: Response) {
       const { done, value } = await stream.read();
       if (done) break;
       size += value.byteLength;
-      if (size > DEFAULT_MAX_MESSAGE_BYTES) throw new Error('MIME too large');
+      if (size > DEFAULT_MAX_MESSAGE_BYTES) throw new GraphFailure('too-large');
       chunks.push(value);
     }
   } finally {
     await stream.cancel();
   }
-  if (!size) throw new Error('Empty message');
+  if (!size) throw new GraphFailure('empty');
   return Buffer.concat(chunks);
 }
 
@@ -92,6 +119,28 @@ export async function deliver(
     fetch: fetchFn,
     now: () => received,
   });
-  if ((await postToHost(settings, payload, fetchFn)).kind !== 'delivered')
-    throw new Error('Intake not acknowledged');
+  const posted = await postToHost(settings, payload, fetchFn);
+  if (posted.kind === 'refused') throw new GraphFailure('refused');
+  if (posted.kind !== 'delivered') throw new Error('Intake not acknowledged');
+}
+
+// One operator alert for a message the reader stopped retrying. It carries
+// the Graph ID, the reason class and the receipt time, never mail content.
+export async function sendAlert(
+  alert: { id: string; reason: Reason; received: string },
+  settings: Settings,
+  fetchFn: FetchLike,
+): Promise<boolean> {
+  const response = await fetchFn(
+    new URL('/graph-intake/failed', settings.hostWebhookUrl).href,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + settings.webhookSecret,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(alert),
+    },
+  );
+  return response.ok;
 }

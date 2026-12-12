@@ -2,18 +2,52 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import http from 'node:http';
 import type { FetchLike } from '../src/github.js';
 import { openState, route, timestamp, guid, type Config } from './state.js';
-import { deliver, readMime } from './delivery.js';
+import {
+  deliver,
+  GraphFailure,
+  messageReasons,
+  readMime,
+  sendAlert,
+  type Reason,
+} from './delivery.js';
 export { graphSettings } from './state.js';
 
 const graph = 'https://graph.microsoft.com/v1.0';
+const minute = 60000;
 const day = 86400000;
+// Retry limits (issue 110; docs/graph-intake.md, "When a message cannot be
+// processed"). A failure that belongs to the message counts every time. A
+// failure that can be an outage counts only when another message was
+// delivered since the last try, so an outage spends no attempts.
+export const limits = {
+  messageAttempts: 3,
+  outageAttempts: 8,
+  // An outage-class failure with no delivery in between still ends here.
+  failingFor: 7 * day,
+  maxDelay: 60 * minute,
+  // Processed IDs are forgotten after this; mail received earlier is then
+  // never accepted again, so a full Inbox rescan cannot deliver it twice.
+  retention: 90 * day,
+};
 type Sync = {
   cursor: string | null;
   subscription: string | null;
   expiry: number | null;
   renew: number;
+  delivered: number;
+  floor: number;
+  pause: number;
 };
-type Pending = { id: string; received: number; digest: string | null };
+type Pending = {
+  id: string;
+  received: number;
+  digest: string | null;
+  attempts: number;
+  failures: number;
+  mark: number;
+  since: number | null;
+};
+const permanent = new Set<Reason>(messageReasons);
 interface Dependencies {
   initialize?: boolean;
   now: () => number;
@@ -177,13 +211,14 @@ export class GraphReader {
     return link;
   }
 
-  private async delta() {
+  // Returns true once the scan reached the end of the Inbox changes.
+  private async delta(): Promise<boolean> {
     const initial =
       graph +
       this.user +
       '/mailFolders/inbox/messages/delta?$select=id,receivedDateTime';
     const enqueue = this.db.prepare(
-      'INSERT OR IGNORE INTO messages(id,received) VALUES(?,?)',
+      'INSERT OR IGNORE INTO messages(id,received,mark) VALUES(?,?,(SELECT delivered FROM sync))',
     );
     // Bound each pass so even an initial full Inbox scan yields to renewal
     // and retries. An unfiltered scan avoids Graph's 5,000-item filter cap.
@@ -224,36 +259,129 @@ export class GraphReader {
         throw new Error('Invalid delta page');
       const link = this.checkCursor(next ?? last);
       // IDs and the link that advances past them must survive together.
+      // Mail older than the forgotten IDs is refused like mail before the start.
+      const cutoff = Math.max(this.config.start, this.sync().floor);
       this.db.transaction((items: Record<string, unknown>[]) => {
         for (const m of items) {
           if (m['@removed']) continue;
           const received = timestamp(m.receivedDateTime);
-          if (received < this.config.start) continue;
+          if (received < cutoff) continue;
           if (typeof m.id !== 'string' || !/^[a-z0-9_+=/-]+$/i.test(m.id))
             throw new Error('Invalid message ID');
           enqueue.run(m.id, received);
         }
         this.db.prepare('UPDATE sync SET cursor=?').run(link);
       })(page.value);
-      if (last) return;
+      if (last) return true;
     }
+    return false;
   }
 
+  // Throws a GraphFailure naming why the message could not be processed.
   private async process(row: Pending) {
     const url =
       graph + this.user + '/messages/' + encodeURIComponent(row.id) + '/$value';
-    const raw = await readMime(await this.request(url));
+    const raw = await classify('unavailable', async () => {
+      const response = await this.request(url);
+      // Graph throttles per app and mailbox and may say how long to wait.
+      if (response.status === 429 || response.status === 503) {
+        await response.body?.cancel().catch(() => {});
+        throw new GraphFailure(
+          'unavailable',
+          retryAfter(response, this.deps.now()),
+        );
+      }
+      return readMime(response);
+    });
     // If Graph renders different bytes later, never silently file a second
     // version or hand the host evidence different from the committed copy.
     const hash = createHash('sha256').update(raw).digest('hex');
-    if (row.digest && row.digest !== hash) throw new Error('Changed MIME');
+    if (row.digest && row.digest !== hash) throw new GraphFailure('changed');
     this.db
       .prepare('UPDATE messages SET digest=? WHERE id=?')
       .run(hash, row.id);
-    await deliver(raw, new Date(row.received), this.config.intake, this.fetch);
-    this.db
-      .prepare('UPDATE messages SET retry=NULL,digest=NULL WHERE id=?')
-      .run(row.id);
+    await classify('not-acknowledged', () =>
+      deliver(raw, new Date(row.received), this.config.intake, this.fetch),
+    );
+    this.db.transaction(() => {
+      this.db
+        .prepare('UPDATE messages SET retry=NULL,digest=NULL WHERE id=?')
+        .run(row.id);
+      this.db.prepare('UPDATE sync SET delivered=delivered+1').run();
+    })();
+  }
+
+  // Count one failure: schedule the next try, or end retries for good.
+  // Returns true when the failure can be an outage.
+  private failed(row: Pending, reason: Reason): boolean {
+    const now = this.deps.now();
+    const outage = !permanent.has(reason);
+    const { delivered } = this.sync();
+    const attempts = row.attempts + (!outage || delivered > row.mark ? 1 : 0);
+    const failures = row.failures + 1;
+    const since = row.since ?? now;
+    const end = outage
+      ? attempts >= limits.outageAttempts || now - since >= limits.failingFor
+      : attempts >= limits.messageAttempts;
+    if (end) {
+      this.db
+        .prepare(
+          'UPDATE messages SET retry=NULL,digest=NULL,attempts=?,failures=?,since=?,failed=?,alerted=0 WHERE id=?',
+        )
+        .run(attempts, failures, since, reason, row.id);
+      console.error('Graph message failed (' + reason + '); alerting');
+    } else {
+      const delay = Math.min(minute * 2 ** (failures - 1), limits.maxDelay);
+      this.db
+        .prepare(
+          'UPDATE messages SET retry=?,attempts=?,failures=?,since=?,mark=? WHERE id=?',
+        )
+        .run(now + delay, attempts, failures, since, delivered, row.id);
+      console.error('Graph message pending (' + reason + '); retrying');
+    }
+    return outage;
+  }
+
+  // Alerts the host has not taken yet. Stop at the first refusal: the host
+  // is likely down, and the next pass tries again.
+  private async alert() {
+    const due = this.db
+      .prepare(
+        'SELECT id,failed,received FROM messages WHERE failed IS NOT NULL AND alerted=0 LIMIT 20',
+      )
+      .all() as { id: string; failed: Reason; received: number }[];
+    for (const { id, failed, received } of due) {
+      let ok = false;
+      try {
+        ok = await sendAlert(
+          { id, reason: failed, received: new Date(received).toISOString() },
+          this.config.intake,
+          this.fetch,
+        );
+      } catch {}
+      if (!ok) {
+        console.error('Graph failure alert not acknowledged; retrying');
+        return;
+      }
+      this.db.prepare('UPDATE messages SET alerted=1 WHERE id=?').run(id);
+    }
+  }
+
+  // Forget finished IDs received before the retention window, and raise the
+  // acceptance floor to match in the same transaction.
+  private trim() {
+    const floor = Math.max(
+      this.sync().floor,
+      this.deps.now() - limits.retention,
+    );
+    this.db.transaction(() => {
+      this.db
+        .prepare(
+          'DELETE FROM messages WHERE received<? AND retry IS NULL AND (failed IS NULL OR alerted=1)',
+        )
+        .run(floor);
+      this.db.prepare('UPDATE sync SET floor=?').run(floor);
+    })();
   }
 
   async tick() {
@@ -263,28 +391,42 @@ export class GraphReader {
     } catch {
       console.error('Graph subscription failed; retrying');
     }
+    let scanned = false;
     try {
-      await this.delta();
+      scanned = await this.delta();
     } catch {
       console.error('Graph Inbox synchronization failed; retrying');
     }
-    const pending = this.db
-      .prepare(
-        'SELECT id,received,digest FROM messages WHERE retry<=? ORDER BY retry,received LIMIT 20',
-      )
-      .all(this.deps.now()) as Pending[];
+    const now = this.deps.now();
+    const pending =
+      this.sync().pause > now
+        ? []
+        : (this.db
+            .prepare(
+              'SELECT id,received,digest,attempts,failures,mark,since FROM messages WHERE retry<=? ORDER BY retry,received LIMIT 20',
+            )
+            .all(now) as Pending[]);
     for (const row of pending) {
       try {
         await this.process(row);
-      } catch {
-        this.db
-          .prepare('UPDATE messages SET retry=? WHERE id=?')
-          .run(this.deps.now() + 60000, row.id);
-        console.error(
-          'Graph message pending; check mailbox availability and intake services',
-        );
+      } catch (error) {
+        const failure =
+          error instanceof GraphFailure
+            ? error
+            : new GraphFailure('unavailable');
+        if (failure.wait)
+          this.db
+            .prepare('UPDATE sync SET pause=?')
+            .run(this.deps.now() + failure.wait);
+        // One try per pass during an outage, so it cannot spend every
+        // pending message's attempts at once.
+        if (this.failed(row, failure.reason)) break;
       }
     }
+    await this.alert();
+    // Never raise the 90-day line in the middle of a scan: a later page can
+    // still hold mail that was received before it.
+    if (scanned) this.trim();
   }
 }
 
@@ -326,4 +468,21 @@ export function notificationServer(reader: GraphReader, wake: () => void) {
       res.writeHead(400).end();
     }
   });
+}
+
+// Retry-After in seconds or as an HTTP date, at most the longest delay.
+function retryAfter(response: Response, now: number): number {
+  const value = response.headers.get('retry-after')?.trim() ?? '';
+  const ms = /^\d+$/.test(value)
+    ? Number(value) * 1000
+    : Date.parse(value) - now;
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, limits.maxDelay) : 0;
+}
+
+async function classify<T>(fallback: Reason, run: () => Promise<T>) {
+  try {
+    return await run();
+  } catch (error) {
+    throw error instanceof GraphFailure ? error : new GraphFailure(fallback);
+  }
 }

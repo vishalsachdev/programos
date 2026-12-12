@@ -46,7 +46,7 @@ import { mirrorReplyCc } from '../reply-cc-mirror.js';
 import { getHttpRoute } from './http-routes.js';
 import { handleGithubPushRequest } from './github-push-events.js';
 import { handleResendWebhookRequest } from './resend-events.js';
-import { recordGraphReport } from './graph-report.js';
+import { graphFailureAlert, recordGraphReport } from './graph-report.js';
 import { recordDeliveryEvent } from '../email-delivery-check.js';
 import { isBoxNotification, senderDomain } from './box-notifications.js';
 import {
@@ -856,6 +856,27 @@ registerChannel('webhook', (opts) => {
               res.writeHead(
                 recordGraphReport(body?.messageId, logDeliveryProblem),
               );
+              res.end();
+              return;
+            }
+            if (url.pathname === '/graph-intake/failed') {
+              // Reader-to-host only, behind the normal bearer check. The
+              // reader stopped retrying one message; tell the operator once.
+              const text = graphFailureAlert(body);
+              if (!text) {
+                res.writeHead(400);
+                res.end();
+                return;
+              }
+              const result = await alertAdmin(text);
+              if (result === 'failed-transient') {
+                res.writeHead(503);
+                res.end();
+                return;
+              }
+              if (result !== 'sent')
+                logger.warn({ result }, 'Graph failure alert was not sent');
+              res.writeHead(204);
               res.end();
               return;
             }

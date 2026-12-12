@@ -191,6 +191,8 @@ Checked: not run. The `/health` route and the listener address come from `src/ch
 
 ### 8. Update later (as `programos`)
 
+**Before upgrading from a writable runner cache**, stop the host and wait until no agent container is running. Each group’s first turn creates a fresh read-only runner mount from `data/sessions/<group>/agent-runner-src-ro`. Do not copy the old `agent-runner-src` folders over it. You can remove the old folders after the upgrade.
+
 ```
 cd ~/programos
 git pull

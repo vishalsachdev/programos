@@ -130,6 +130,8 @@ Each value is a whole number of days. `0`, or no line, keeps everything; that is
 
 `npx tsx scripts/retention-prune.ts` prints, for each key, how many rows or files the current values would delete, and deletes nothing. `--apply` deletes at once. Tested with files and a database made by the tests only; not run on a deployment with real data.
 
+The host supplies the runner code read-only at `/app/src` for every group. Stop all agent containers before upgrading from a writable runner cache (deployment step 8).
+
 Two files are not in `.env`: `~/.config/nanoclaw/mount-allowlist.json` (which folders a container may mount) and `~/.config/nanoclaw/sender-allowlist.json` (which chat senders may trigger the agent; missing or invalid means nobody). `AGENTS.md`, "First start", steps 2 and 3, sets them up.
 
 `LOG_LEVEL` (process) is not in the settings example. Leave it unset: at `debug` or `trace` the run logs hold full prompts ([`data-handling.md`](./data-handling.md)).

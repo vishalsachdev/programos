@@ -739,6 +739,11 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   - `restricted`: the container reaches the credential proxy on the host and
     nothing outside: no website, no git host, no outside name lookup.
   - `open`: the container can reach any host. The host logs a warning at each start.
+    **Never `open` on a cloud VM** (Azure, AWS, Google Cloud, Oracle). The VM's
+    metadata service at `169.254.169.254` gives a token for any identity
+    attached to the VM to whatever reaches it, even an identity ProgramOS is
+    not set to use. The host's start-up check reads settings only and cannot
+    see such an identity (issue 111).
 - *Options for web tools (`AGENT_WEB_TOOLS`):* unset (off) or `1` (on). A web
   search is run by the model provider, so the agent's query leaves through the
   proxy even on the restricted network. Web fetch and `agent-browser` also need
@@ -1290,7 +1295,9 @@ Do these once, in this order, before the first test message:
    restricted network it reaches no outside host and resolves no outside name; a
    commit made inside the container is taken out of a (temporary) checkout by the
    host and arrives on a (temporary) remote. The host's credential against the
-   real origin is step 5's check. Do not send the first test message until both pass.
+   real origin is step 5's check. On either network it also fails when a container
+   reaches the cloud metadata address `169.254.169.254` (an Azure VM answers there;
+   untested on a real one). Do not send the first test message until both pass.
 
 ## 15. Governance
 

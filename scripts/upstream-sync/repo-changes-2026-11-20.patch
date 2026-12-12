@@ -3155,10 +3155,10 @@ index d76f58e74fa5b16aecd27f5c2fdea37e8fb694c2..e1beae17b27c7dcf11c8b401caa7696b
      "typescript-eslint": "^8.35.0",
 diff --git a/scripts/check-container-egress.ts b/scripts/check-container-egress.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..25e224f94058e15842daa16171a22e8289767aa2
+index 0000000000000000000000000000000000000000..24b4d7cb31f825f1bc3831d2e877d7c44224af07
 --- /dev/null
 +++ b/scripts/check-container-egress.ts
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,270 @@
 +#!/usr/bin/env tsx
 +/**
 + * First-start check for the agent container's network and the push path.
@@ -3174,6 +3174,9 @@ index 0000000000000000000000000000000000000000..25e224f94058e15842daa16171a22e82
 + *   2. restricted: the container cannot reach an outside host by name or by
 + *      address, and cannot resolve an outside name;
 + *      open: reported, not failed;
++ *   2b. on either network, the container cannot reach the cloud metadata
++ *      address (src/cloud-metadata.ts): on an Azure VM it hands out tokens
++ *      for any identity attached to the VM (issue 111);
 + *   3. a commit made inside the container, in a mounted checkout, ends up on
 + *      the remote after the host takes it out and pushes it (src/host-repo.ts;
 + *      a temporary checkout, host repository and local remote, so the real
@@ -3191,6 +3194,11 @@ index 0000000000000000000000000000000000000000..25e224f94058e15842daa16171a22e82
 +import os from 'os';
 +import path from 'path';
 +
++import {
++  CLOUD_METADATA_ADDRESS,
++  METADATA_PROBE,
++  metadataVerdict,
++} from '../src/cloud-metadata.js';
 +import { CONTAINER_IMAGE } from '../src/config.js';
 +import {
 +  CONTAINER_HOST_GATEWAY,
@@ -3309,6 +3317,20 @@ index 0000000000000000000000000000000000000000..25e224f94058e15842daa16171a22e82
 +        'Nothing limits what the agent can send out.',
 +    );
 +  }
++
++  // 2b. The cloud metadata address, on either network. The start-up check
++  //     reads settings only and cannot see an identity attached to the VM.
++  const metadata = await inContainer(METADATA_PROBE);
++  const verdict = metadataVerdict(metadata.out);
++  report(
++    verdict === 'silent',
++    `cloud metadata address is unreachable (${CLOUD_METADATA_ADDRESS})`,
++    verdict === 'answered'
++      ? 'A cloud metadata service answers. On Azure it gives a token for any identity attached to the VM, even one ProgramOS does not use. Set CONTAINER_NETWORK=restricted, restart the host and run this check again.'
++      : verdict === 'unknown'
++        ? `The check did not run: ${metadata.out || 'no output'}`
++        : '',
++  );
 +
 +  // 3. A commit made in the container reaches the remote through the host.
 +  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-check-'));
@@ -11921,6 +11943,86 @@ index 2e9a42f5214e971a55d369ccee830e4f5b1c960f..1b4c7c5d9aa46943262632d2179cb1c7
    it('does not open store/messages.db through a planted link', () => {
      const hostDb = path.join(outside, 'other.db');
      makeDb(hostDb, ['keep-me']);
+diff --git a/src/cloud-metadata.test.ts b/src/cloud-metadata.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..90baae44d3c38a9ef4e8f2e3cb768e30db59abf2
+--- /dev/null
++++ b/src/cloud-metadata.test.ts
+@@ -0,0 +1,33 @@
++import { describe, expect, it } from 'vitest';
++
++import {
++  CLOUD_METADATA_ADDRESS,
++  METADATA_PROBE,
++  metadataVerdict,
++} from './cloud-metadata.js';
++
++// Issue 111: on an Azure VM any process that reaches the metadata address can
++// ask for a token of an identity attached to the VM, used by ProgramOS or not.
++describe('the cloud metadata check run inside the agent container', () => {
++  it('asks the metadata address directly, with a short limit', () => {
++    expect(CLOUD_METADATA_ADDRESS).toBe('169.254.169.254');
++    expect(METADATA_PROBE).toContain('http://169.254.169.254/');
++    expect(METADATA_PROBE).toContain("-H 'Metadata: true'");
++    expect(METADATA_PROBE).toMatch(/-m [1-9]\b/);
++    expect(METADATA_PROBE).toContain('%{http_code}');
++  });
++
++  it('counts any HTTP answer as reachable, on any cloud', () => {
++    for (const code of ['200', '400', '401', '403', '404'])
++      expect(metadataVerdict(`status=${code}`)).toBe('answered');
++  });
++
++  it('counts only a probe that ran and got no answer as unreachable', () => {
++    expect(metadataVerdict('status=000')).toBe('silent');
++  });
++
++  it('never reads a probe that did not run as unreachable', () => {
++    for (const out of ['', 'sh: 1: curl: not found', 'status=', 'status=abc'])
++      expect(metadataVerdict(out)).toBe('unknown');
++  });
++});
+diff --git a/src/cloud-metadata.ts b/src/cloud-metadata.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c23b9ccf1e51954093af239f26ca2fb6da6dcf4
+--- /dev/null
++++ b/src/cloud-metadata.ts
+@@ -0,0 +1,35 @@
++/**
++ * The cloud metadata address, checked from inside the agent container by
++ * scripts/check-container-egress.ts (issue 111).
++ *
++ * On an Azure VM any process that reaches this address can ask for a token
++ * of an identity attached to the VM, whether or not ProgramOS is set to use
++ * it ("open to all processes on the VM": Microsoft Learn, Azure Instance
++ * Metadata Service). AWS, Google Cloud and Oracle serve instance metadata on
++ * the same address. The host's start-up check reads settings only and cannot
++ * see such an identity, so the container network must keep it out of reach.
++ */
++export const CLOUD_METADATA_ADDRESS = '169.254.169.254';
++
++/**
++ * Shell for the agent image. Prints `status=<code>`: an HTTP status when
++ * anything answers, `000` when nothing does within five seconds.
++ */
++export const METADATA_PROBE =
++  "curl -s -m 5 -o /dev/null -w 'status=%{http_code}' " +
++  "-H 'Metadata: true' " +
++  `'http://${CLOUD_METADATA_ADDRESS}/metadata/instance?api-version=2021-02-01'`;
++
++/**
++ * `answered`: some metadata service is reachable (any HTTP status counts;
++ * other clouds refuse the Azure header but still answer). `silent`: the probe
++ * ran and nothing answered. `unknown`: the probe did not run, which must never
++ * pass as unreachable.
++ */
++export function metadataVerdict(
++  out: string,
++): 'answered' | 'silent' | 'unknown' {
++  const code = /status=(\d{3})\b/.exec(out)?.[1];
++  if (!code) return 'unknown';
++  return code === '000' ? 'silent' : 'answered';
++}
 diff --git a/src/config.ts b/src/config.ts
 index c4c5543928a92309d50c25511c4937b287a2f666..fa3ae0aac1cd440180d7c6aad6c94514ce79f22d 100644
 --- a/src/config.ts

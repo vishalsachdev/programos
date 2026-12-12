@@ -24,4 +24,6 @@ The machine the host needs, why an app-hosting service does not work, and what t
 
 Record each answer here with its source and the date you checked it.
 
+**On an Azure VM, keep `CONTAINER_NETWORK=restricted`** (the default on Docker Engine on Linux), even if ProgramOS signs in with an API key or a certificate. Any identity attached to the VM gives a token to whatever reaches `169.254.169.254`. Before accepting mail, run `npx tsx scripts/check-container-egress.ts` and confirm the metadata line says PASS. Details: [`../cloud-vm.md`](../cloud-vm.md), "Azure specifics". Not tested on a real Azure VM.
+
 Related: [`email-quickstart.md`](./email-quickstart.md) (the mail flow), [`model-foundry.md`](./model-foundry.md).

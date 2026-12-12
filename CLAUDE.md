@@ -69,6 +69,13 @@ Keep edits funder-agnostic and institution-agnostic. Illinois-specific setup gui
 
 ## Session Log
 
+### 2026-12-12 (second session)
+- Completed: merged #106 (faec6fa, local checks of Foundry requests from the agent and reviewer) and #107 (283aa50, Microsoft Entra sign-in). Issue #58 is closed. The host refuses to start with open container networking when a primary or backup Foundry provider uses managed identity. Two corrections covered an enabled reply sensor that alone selects Foundry (7d8d51d) and kept the refusal in effect when that sensor's settings are incomplete (6f56f26). The checks used local stand-ins. Bugbot did not review the final commits of #106 or #107.
+- Next: PR #108 for issue #57 (shared mailbox intake) is open and unmerged, awaiting Vishal's decision. Control proposed a follow-up that has yet to be filed. A message that can never be processed is queued for retry every minute with only a log entry, and the table of processed message identifiers grows without limit.
+  - Issue #59 stays open for the Docker checks on the M2 after Vishal approves a Tailscale sign-in check. Issue #98 awaits the next source export for the fix to duplicate scheduled sends after a restart.
+  - Tell operators in the setup guide to use `CONTAINER_NETWORK=restricted` on every Azure VM. Startup checks only the configured settings and cannot detect an identity attached to the VM.
+  - Seven lint errors remain. CI does not run lint.
+
 ### 2026-12-12
 - Completed: merged #99 (35d300c, read-only runner cache), #100 (d7a15c7, audit records for large pushes), #101 (e3b13dc, Telegram alert records), #102 (ba8581f, network and web settings fixed until restart) and #103 (ec8c0a2, SMTP retry guidance and test), in order. Verified every acceptance criterion and confirmed #97, #85, #89, #81 and #82 closed. The owner chose option 1 for #81 and option 2 for #82. Final checks passed with 2,652 main, 83 intake and 29 export tests. The patch reproduced the exported code and the scan found no secrets. No deployment.
 - Next: #104 covers how Telegram and Teams alert text is stored and limited in audit entries. Eight lint errors remain from before the batch, and #100 added one warning. Bugbot reviewed the original commits but did not review the updated commits on #100 through #103.

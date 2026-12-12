@@ -5,7 +5,7 @@
  *   - `telegram` (default): what each call site did before this module. The
  *     caller passes its own Telegram transport, so the default route is
  *     unchanged (direct Bot API ping from the webhook, the alert-JID channel
- *     send from the orchestrator).
+ *     send from the orchestrator). Accepted sends write one audit entry.
  *   - `email`: one mail to the operator address (OPERATOR_CC_EMAIL) through
  *     the durable outbox and the delivery gate. The outbound path writes the
  *     `[OUTBOUND EMAIL]` audit entry (Source: admin-alert).
@@ -51,7 +51,7 @@ import {
 import { emailAddressesInText } from './email-addresses.js';
 import { stripMarkdown } from './email-format.js';
 import { readEnvFile } from './env.js';
-import { logAdminAlertTeams } from './audit-log.js';
+import { logAdminAlertTeams, logAdminAlertTelegram } from './audit-log.js';
 import { logger } from './logger.js';
 import {
   MAX_OUTBOX_ATTEMPTS,
@@ -519,6 +519,17 @@ async function runRoute(
   }
 }
 
+// Both Telegram transports report a result, not an HTTP status. Record
+// acceptance once per alert (a channel send may span several messages).
+async function sendTelegramAlert(
+  text: string,
+  send: AdminAlertOptions['telegram'],
+): Promise<AdminAlertResult> {
+  const result = await runRoute('telegram', send);
+  if (result === 'sent') logAdminAlertTelegram(text);
+  return result;
+}
+
 const RESULT_ORDER: AdminAlertResult[] = [
   'sent',
   'failed-transient',
@@ -532,15 +543,14 @@ export async function dispatchAdminAlert(
   opts: AdminAlertOptions,
 ): Promise<AdminAlertOutcome> {
   const routes = resolveAdminAlertRoutes();
-  // Default route: exactly the caller's Telegram send, nothing added.
   if (routes.length === 1 && routes[0] === 'telegram') {
-    return runRoute('telegram', opts.telegram);
+    return sendTelegramAlert(text, opts.telegram);
   }
 
   const pending: Promise<[AdminAlertRoute, AdminAlertResult]>[] = [];
   if (routes.includes('telegram')) {
     pending.push(
-      runRoute('telegram', opts.telegram).then((r) => ['telegram', r]),
+      sendTelegramAlert(text, opts.telegram).then((r) => ['telegram', r]),
     );
   }
   if (routes.includes('email')) {
@@ -726,7 +736,7 @@ export async function sendTestAdminAlerts(opts: {
   const text = `Test alert from ${ASSISTANT_NAME} (${stamp}). Operator alerts on this route arrive like this one. No action is needed.`;
   const report: AdminAlertTestReport = { telegram: 'off', email: 'off' };
   if (routes.includes('telegram')) {
-    report.telegram = await runRoute('telegram', () => opts.telegram(text));
+    report.telegram = await sendTelegramAlert(text, () => opts.telegram(text));
   }
   if (routes.includes('email')) {
     report.email = await runRoute('email', () => sendAdminAlertEmail(text));

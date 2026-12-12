@@ -4839,10 +4839,10 @@ index 0000000000000000000000000000000000000000..4bc50ff2c4d1f3f975e9d7ba5d13525a
 +});
 diff --git a/src/admin-alert.test.ts b/src/admin-alert.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2f28e2bfd5e3f573b22b9cb334c0fb010d6445b
+index 0000000000000000000000000000000000000000..711e034803bbc4c49ee49f7cbb3fa39cfe9c5a36
 --- /dev/null
 +++ b/src/admin-alert.test.ts
-@@ -0,0 +1,838 @@
+@@ -0,0 +1,866 @@
 +import fs from 'fs';
 +import os from 'os';
 +import path from 'path';
@@ -5057,7 +5057,35 @@ index 0000000000000000000000000000000000000000..c2f28e2bfd5e3f573b22b9cb334c0fb0
 +        expect(telegram).toHaveBeenCalledOnce();
 +      }
 +      expect(mocks.fetch).not.toHaveBeenCalled();
-+      expect(auditLog()).toBe('');
++      expect(auditLog().split('**[ADMIN ALERT TELEGRAM]**')).toHaveLength(2);
++      expect(auditLog()).toContain('**Source:** admin-alert');
++      expect(auditLog()).toContain('Disk is full');
++    });
++
++    it('records each accepted Telegram alert once across combined, orchestrator and startup routes', async () => {
++      setRoute('telegram,email');
++      await sendAdminAlert('Both routes', {
++        telegram: telegramReturning('sent'),
++      });
++      await sendAdminAlert('Email alone', {
++        telegram: telegramReturning('failed-transient'),
++      });
++      setRoute('telegram');
++      await createThrowingAdminAlerter(async () => {})('Owner channel');
++      await sendTestAdminAlerts({ telegram: telegramReturning('sent') });
++      await sendAdminAlert('Never delivered', {
++        telegram: async () => {
++          throw new Error('offline');
++        },
++      });
++      const entries = auditLog()
++        .split(/^### /m)
++        .filter((entry) => entry.includes('**[ADMIN ALERT TELEGRAM]**'));
++      expect(entries).toHaveLength(3);
++      expect(entries.join('')).toContain('Both routes');
++      expect(entries.join('')).toContain('Owner channel');
++      expect(entries.join('')).toContain('Test alert from');
++      expect(entries.join('')).not.toMatch(/Email alone|Never delivered/);
 +    });
 +
 +    it('route email sends one mail to the operator and does not call Telegram', async () => {
@@ -5683,10 +5711,10 @@ index 0000000000000000000000000000000000000000..c2f28e2bfd5e3f573b22b9cb334c0fb0
 +});
 diff --git a/src/admin-alert.ts b/src/admin-alert.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6dd6453aea
+index 0000000000000000000000000000000000000000..67fbc05203b1f00a91e581ac77db35947ea02d01
 --- /dev/null
 +++ b/src/admin-alert.ts
-@@ -0,0 +1,746 @@
+@@ -0,0 +1,756 @@
 +/**
 + * Operator (admin) alerts: one function that follows ADMIN_ALERT_ROUTE.
 + *
@@ -5694,7 +5722,7 @@ index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6d
 + *   - `telegram` (default): what each call site did before this module. The
 + *     caller passes its own Telegram transport, so the default route is
 + *     unchanged (direct Bot API ping from the webhook, the alert-JID channel
-+ *     send from the orchestrator).
++ *     send from the orchestrator). Accepted sends write one audit entry.
 + *   - `email`: one mail to the operator address (OPERATOR_CC_EMAIL) through
 + *     the durable outbox and the delivery gate. The outbound path writes the
 + *     `[OUTBOUND EMAIL]` audit entry (Source: admin-alert).
@@ -5740,7 +5768,7 @@ index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6d
 +import { emailAddressesInText } from './email-addresses.js';
 +import { stripMarkdown } from './email-format.js';
 +import { readEnvFile } from './env.js';
-+import { logAdminAlertTeams } from './audit-log.js';
++import { logAdminAlertTeams, logAdminAlertTelegram } from './audit-log.js';
 +import { logger } from './logger.js';
 +import {
 +  MAX_OUTBOX_ATTEMPTS,
@@ -6208,6 +6236,17 @@ index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6d
 +  }
 +}
 +
++// Both Telegram transports report a result, not an HTTP status. Record
++// acceptance once per alert (a channel send may span several messages).
++async function sendTelegramAlert(
++  text: string,
++  send: AdminAlertOptions['telegram'],
++): Promise<AdminAlertResult> {
++  const result = await runRoute('telegram', send);
++  if (result === 'sent') logAdminAlertTelegram(text);
++  return result;
++}
++
 +const RESULT_ORDER: AdminAlertResult[] = [
 +  'sent',
 +  'failed-transient',
@@ -6221,15 +6260,14 @@ index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6d
 +  opts: AdminAlertOptions,
 +): Promise<AdminAlertOutcome> {
 +  const routes = resolveAdminAlertRoutes();
-+  // Default route: exactly the caller's Telegram send, nothing added.
 +  if (routes.length === 1 && routes[0] === 'telegram') {
-+    return runRoute('telegram', opts.telegram);
++    return sendTelegramAlert(text, opts.telegram);
 +  }
 +
 +  const pending: Promise<[AdminAlertRoute, AdminAlertResult]>[] = [];
 +  if (routes.includes('telegram')) {
 +    pending.push(
-+      runRoute('telegram', opts.telegram).then((r) => ['telegram', r]),
++      sendTelegramAlert(text, opts.telegram).then((r) => ['telegram', r]),
 +    );
 +  }
 +  if (routes.includes('email')) {
@@ -6415,7 +6453,7 @@ index 0000000000000000000000000000000000000000..0d6376e1e99a964409f21618cc0a0d6d
 +  const text = `Test alert from ${ASSISTANT_NAME} (${stamp}). Operator alerts on this route arrive like this one. No action is needed.`;
 +  const report: AdminAlertTestReport = { telegram: 'off', email: 'off' };
 +  if (routes.includes('telegram')) {
-+    report.telegram = await runRoute('telegram', () => opts.telegram(text));
++    report.telegram = await sendTelegramAlert(text, () => opts.telegram(text));
 +  }
 +  if (routes.includes('email')) {
 +    report.email = await runRoute('email', () => sendAdminAlertEmail(text));
@@ -7040,7 +7078,7 @@ index a17e57f62621e4dd387983b5f793e790640a80f1..4425df2e980134028d9987211d31e76c
      expect(
        logReplySuppressedOnce({
 diff --git a/src/audit-log.ts b/src/audit-log.ts
-index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..f9fd18eecb513c790693f386c07a2c2835241f4b 100644
+index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d52e5dcc93 100644
 --- a/src/audit-log.ts
 +++ b/src/audit-log.ts
 @@ -4,21 +4,32 @@
@@ -7263,7 +7301,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..f9fd18eecb513c790693f386c07a2c28
  }
  
  export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
-@@ -364,6 +459,31 @@ export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
+@@ -364,6 +459,45 @@ export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
    appendAuditEntry(outboundEmailLines(args), 'outbound-email');
  }
  
@@ -7292,10 +7330,24 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..f9fd18eecb513c790693f386c07a2c28
 +  );
 +}
 +
++export function logAdminAlertTelegram(text: string): void {
++  appendAuditEntry(
++    [
++      `### ${localTimeHms(TIMEZONE)} — telegram — outbound`,
++      '**[ADMIN ALERT TELEGRAM]** Accepted',
++      '**Source:** admin-alert',
++      '',
++      text,
++      '',
++    ],
++    'admin-alert-telegram',
++  );
++}
++
  /** Cap on the embedded gate-verdict JSON in a gate-result entry. */
  const GATE_RESULT_JSON_CAP = 8000;
  
-@@ -686,97 +806,83 @@ export function logTerminalCommit(args: {
+@@ -686,97 +820,83 @@ export function logTerminalCommit(args: {
    );
  }
  

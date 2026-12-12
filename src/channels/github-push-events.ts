@@ -339,14 +339,77 @@ async function getChangedPaths(
   return stdout.split('\n').filter(Boolean);
 }
 
+// Walk the mirror once. NUL cannot occur in a Git path and an empty
+// path marks the next commit. Read metadata by position (even empty
+// subjects), never by looking for a marker in sender-controlled text.
+async function completePush(
+  payload: GithubPushPayload,
+  mirrorPath: string,
+): Promise<GithubPushPayload> {
+  const { before, after, commits } = payload;
+  if (commits.length < 20 || /^0{40}$/.test(before) || /^0{40}$/.test(after))
+    return payload;
+  if (!/^[0-9a-f]{40}$/i.test(before) || !/^[0-9a-f]{40}$/i.test(after)) {
+    throw new Error('GitHub push: invalid before/after SHA');
+  }
+  const { stdout } = await execFileP(
+    'git',
+    [
+      '-C',
+      mirrorPath,
+      'log',
+      '--reverse',
+      '--no-renames',
+      '--diff-merges=first-parent',
+      '-z',
+      '--format=%x00%H%x00%ae%x00%aI%x00%s',
+      '--name-only',
+      `${before}..${after}`,
+      '--',
+    ],
+    { timeout: 10_000, maxBuffer: 16 * 1024 * 1024 },
+  );
+  const listed = new Set(commits.map((c) => c.id));
+  const recovered: GithubCommit[] = [];
+  const fields = stdout.split('\0');
+  let i = 0;
+  while (i < fields.length - 1) {
+    if (
+      fields[i++] !== '' ||
+      i + 4 >= fields.length ||
+      !/^[0-9a-f]{40}$/.test(fields[i])
+    ) {
+      throw new Error('GitHub push: incomplete mirror log');
+    }
+    const id = fields[i++];
+    const email = fields[i++];
+    const timestamp = fields[i++];
+    const message = fields[i++];
+    const modified: string[] = [];
+    while (fields[i]) {
+      // Git separates the first path from the format with one newline.
+      const file = fields[i++];
+      modified.push(modified.length ? file : file.replace(/^\n/, ''));
+    }
+    if (!listed.has(id))
+      recovered.push({
+        id,
+        author: { name: '', email },
+        timestamp,
+        message,
+        modified,
+      });
+  }
+  return { ...payload, commits: [...commits, ...recovered] };
+}
+
 async function alertUncoveredForcedChanges(
   payload: GithubPushPayload,
   mirrorPath: string,
   alertOwner: OwnerAlert | undefined,
+  historyIncomplete: boolean,
 ): Promise<void> {
-  // GitHub truncates the push payload's commits[] at 20 — a protected change
-  // in a dropped commit would be invisible to the per-commit loop, so a
-  // possibly-truncated push gets the same range-diff coverage as a forced one.
+  // Keep range coverage even when the mirror walk failed.
   const maybeTruncated = payload.commits.length >= 20;
   if ((!payload.forced && !maybeTruncated) || !alertOwner) return;
   // All-zero SHAs (branch create/delete) have no diffable range.
@@ -381,7 +444,7 @@ async function alertUncoveredForcedChanges(
     return;
   }
   const candidates = changed
-    .filter((path) => !covered.has(path))
+    .filter((path) => historyIncomplete || !covered.has(path))
     .flatMap((path) => {
       const rule = protectedGovernanceRule(path);
       return rule ? [{ path, rule }] : [];
@@ -506,6 +569,14 @@ async function handleGithubPush(
   // surfaces as failed in GitHub's webhook UI.
   const alertFailures: unknown[] = [];
 
+  let historyIncomplete = false;
+  try {
+    payload = await completePush(payload, getRepoReader().mirrorPath);
+  } catch (err) {
+    // Still process the event, but never acknowledge a partial audit.
+    historyIncomplete = true;
+    alertFailures.push(err);
+  }
   for (const c of payload.commits) {
     try {
       await alertProtectedPathViolation(
@@ -558,6 +629,7 @@ async function handleGithubPush(
       payload,
       getRepoReader().mirrorPath,
       alertOwner,
+      historyIncomplete,
     );
   } catch (err) {
     alertFailures.push(err);

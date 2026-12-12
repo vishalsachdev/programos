@@ -10995,10 +10995,10 @@ index c4c5543928a92309d50c25511c4937b287a2f666..fa3ae0aac1cd440180d7c6aad6c94514
  export const DATA_DIR = path.resolve(PROJECT_ROOT, 'data');
 diff --git a/src/container-network.test.ts b/src/container-network.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5dfdcf01411e2bf7a1bc57d4e7ecd1cae0fd9e88
+index 0000000000000000000000000000000000000000..e13f9154cbec25a1ebe899adfa01f2d5179688e4
 --- /dev/null
 +++ b/src/container-network.test.ts
-@@ -0,0 +1,349 @@
+@@ -0,0 +1,351 @@
 +/**
 + * The container's network setting (CONTAINER_NETWORK): the arguments the
 + * host passes to `docker run` for both values, and the address the
@@ -11053,6 +11053,8 @@ index 0000000000000000000000000000000000000000..5dfdcf01411e2bf7a1bc57d4e7ecd1ca
 +        String(p).includes('WSLInterop') ? state.wsl : false,
 +      ),
 +      mkdirSync: vi.fn(),
++      rmSync: vi.fn(),
++      cpSync: vi.fn(),
 +      writeFileSync: vi.fn(),
 +      readFileSync: vi.fn(() => ''),
 +      readdirSync: vi.fn(() => []),
@@ -11350,10 +11352,10 @@ index 0000000000000000000000000000000000000000..5dfdcf01411e2bf7a1bc57d4e7ecd1ca
 +});
 diff --git a/src/container-runner-provider.test.ts b/src/container-runner-provider.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ab6dd2ade53c3edbe2948638836dd976dbc139cf
+index 0000000000000000000000000000000000000000..e0e265f3c9c25ccdc8d3d70709f9cb6fe6af89e3
 --- /dev/null
 +++ b/src/container-runner-provider.test.ts
-@@ -0,0 +1,353 @@
+@@ -0,0 +1,355 @@
 +/**
 + * Container runner: what the container is given for each model provider.
 + * The invariant: no real credential in the container args, and the per-run
@@ -11386,6 +11388,8 @@ index 0000000000000000000000000000000000000000..ab6dd2ade53c3edbe2948638836dd976
 +      ...actual,
 +      existsSync: vi.fn(() => false),
 +      mkdirSync: vi.fn(),
++      rmSync: vi.fn(),
++      cpSync: vi.fn(),
 +      writeFileSync: vi.fn(),
 +      readFileSync: vi.fn(() => ''),
 +      readdirSync: vi.fn(() => []),
@@ -11708,10 +11712,52 @@ index 0000000000000000000000000000000000000000..ab6dd2ade53c3edbe2948638836dd976
 +  });
 +});
 diff --git a/src/container-runner.test.ts b/src/container-runner.test.ts
-index f6907ab5ca3dcd05043e248a4db9644d35356302..c55d201f472814ef7076b5578a592542a5c9ab61 100644
+index f6907ab5ca3dcd05043e248a4db9644d35356302..72f4f4c97336e56df0bfeb445c1f6104597222e0 100644
 --- a/src/container-runner.test.ts
 +++ b/src/container-runner.test.ts
-@@ -323,7 +323,17 @@ describe('container agent mode contract', () => {
+@@ -37,6 +37,8 @@ vi.mock('fs', async () => {
+       ...actual,
+       existsSync: vi.fn(() => false),
+       mkdirSync: vi.fn(),
++      rmSync: vi.fn(),
++      cpSync: vi.fn(),
+       writeFileSync: vi.fn(),
+       readFileSync: vi.fn(() => ''),
+       readdirSync: vi.fn(() => []),
+@@ -154,6 +156,32 @@ describe('container-runner timeout behavior', () => {
+     vi.useRealTimers();
+   });
+ 
++  it('refuses to spawn without the trusted runner source', async () => {
++    const cwd = vi
++      .spyOn(process, 'cwd')
++      .mockReturnValue('/missing-runner-project');
++    const calls = vi.mocked(spawn).mock.calls.length;
++    try {
++      const run = runContainerAgent(testGroup, testInput, () => {});
++      if (vi.mocked(spawn).mock.calls.length > calls) fakeProc.emit('close', 1);
++      await expect(run).rejects.toThrow(/runner source/);
++      expect(spawn).toHaveBeenCalledTimes(calls);
++    } finally {
++      cwd.mockRestore();
++    }
++  });
++
++  it('mounts a fresh runner path read-only', async () => {
++    const run = runContainerAgent(testGroup, testInput, () => {});
++    const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
++    fakeProc.emit('close', 0);
++    await vi.advanceTimersByTimeAsync(10);
++    await run;
++    expect(args.filter((arg) => arg.includes(':/app/src'))).toEqual([
++      '/tmp/nanoclaw-test-data/sessions/test-group/agent-runner-src-ro:/app/src:ro',
++    ]);
++  });
++
+   it('registers a unique caller token, passes it to Claude, and revokes on close without logging it', async () => {
+     const resultPromise = runContainerAgent(testGroup, testInput, () => {});
+     const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
+@@ -323,7 +351,17 @@ describe('container agent mode contract', () => {
      expect(source).toContain(
        'mcpServers: isDeliveryRepair ? {} : normalMcpServers',
      );
@@ -11731,7 +11777,7 @@ index f6907ab5ca3dcd05043e248a4db9644d35356302..c55d201f472814ef7076b5578a592542
  
      const hostSource = actualFs.readFileSync('src/container-runner.ts', 'utf8');
 diff --git a/src/container-runner.ts b/src/container-runner.ts
-index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8161e05a6 100644
+index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca0242b220e7c 100644
 --- a/src/container-runner.ts
 +++ b/src/container-runner.ts
 @@ -25,6 +25,11 @@ import {
@@ -11761,7 +11807,80 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
  import {
    CONTAINER_WORKING_CONTEXT_DIR,
    getWorkingContextDir,
-@@ -351,7 +363,11 @@ function buildVolumeMounts(
+@@ -288,7 +300,7 @@ function buildVolumeMounts(
+   // RC-018: pinned allowlist for the container's send_email precheck. Its
+   // own READ-ONLY mount, so a prompt-injected agent cannot rewrite the
+   // snapshot its tool judges from.
+-  // Outside every writable mount (data/sessions/<group> is mounted writable
++  // Outside every writable mount (data/sessions/<group>/.claude is mounted writable
+   // at /home/node/.claude), so no alias path can rewrite it.
+   const allowlistSnapshotDir = path.join(
+     DATA_DIR,
+@@ -308,9 +320,8 @@ function buildVolumeMounts(
+     readonly: true,
+   });
+ 
+-  // Copy agent-runner source into a per-group writable location so agents
+-  // can customize it (add tools, change behavior) without affecting other
+-  // groups. Recompiled on container startup via entrypoint.sh.
++  // Never reuse the old cache: a pre-upgrade container may still hold
++  // a writable mount of it. The entrypoint compiles into /tmp/dist.
+   const agentRunnerSrc = path.join(
+     projectRoot,
+     'container',
+@@ -321,27 +332,35 @@ function buildVolumeMounts(
+     DATA_DIR,
+     'sessions',
+     group.folder,
+-    'agent-runner-src',
++    'agent-runner-src-ro',
+   );
+-  if (fs.existsSync(agentRunnerSrc)) {
+-    // Whole-tree staleness check (RC-018): any runner file newer than its
+-    // cached copy, or absent from the cache, triggers a refresh.
+-    const needsCopy = runnerSourceNeedsCopy(
+-      agentRunnerSrc,
+-      groupAgentRunnerDir,
+-      forceRunnerRefresh,
+-    );
+-    if (needsCopy) {
+-      // Wipe, don't overlay: a tampered or stale cache may contain extra
+-      // files that a plain recursive copy would leave in place.
+-      fs.rmSync(groupAgentRunnerDir, { recursive: true, force: true });
+-      fs.cpSync(agentRunnerSrc, groupAgentRunnerDir, { recursive: true });
+-    }
++  if (
++    !fs
++      .lstatSync(path.join(agentRunnerSrc, 'index.ts'), {
++        throwIfNoEntry: false,
++      })
++      ?.isFile()
++  ) {
++    throw new Error('Missing trusted agent runner source');
++  }
++
++  // Whole-tree staleness check (RC-018): any runner file newer than its
++  // cached copy, or absent from the cache, triggers a refresh.
++  const needsCopy = runnerSourceNeedsCopy(
++    agentRunnerSrc,
++    groupAgentRunnerDir,
++    forceRunnerRefresh,
++  );
++  if (needsCopy) {
++    // Wipe, don't overlay: a tampered or stale cache may contain extra
++    // files that a plain recursive copy would leave in place.
++    fs.rmSync(groupAgentRunnerDir, { recursive: true, force: true });
++    fs.cpSync(agentRunnerSrc, groupAgentRunnerDir, { recursive: true });
+   }
+   mounts.push({
+     hostPath: groupAgentRunnerDir,
+     containerPath: '/app/src',
+-    readonly: false,
++    readonly: true,
+   });
+ 
+   // Additional mounts validated against external allowlist (tamper-proof from containers)
+@@ -351,7 +370,11 @@ function buildVolumeMounts(
        group.name,
        isMain,
      );
@@ -11774,7 +11893,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
    }
  
    return mounts;
-@@ -361,6 +377,7 @@ function buildContainerArgs(
+@@ -361,6 +384,7 @@ function buildContainerArgs(
    mounts: VolumeMount[],
    containerName: string,
    proxyToken: string,
@@ -11782,7 +11901,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
  ): string[] {
    const args: string[] = ['run', '-i', '--rm', '--name', containerName];
  
-@@ -368,24 +385,52 @@ function buildContainerArgs(
+@@ -368,24 +392,52 @@ function buildContainerArgs(
    args.push('-e', `TZ=${TIMEZONE}`);
  
    // Route API traffic through the credential proxy (containers never see real secrets)
@@ -11852,7 +11971,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
    }
  
    // Per-call-site model config: forward the model knobs into the container
-@@ -398,13 +443,17 @@ function buildContainerArgs(
+@@ -398,13 +450,17 @@ function buildContainerArgs(
      'NANOCLAW_GATE_MODEL',
      'NANOCLAW_AGENT_EFFORT',
    ]) {
@@ -11872,7 +11991,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
    args.push(...hostGatewayArgs());
  
    // Run as host user so bind-mounted files are accessible.
-@@ -417,6 +466,11 @@ function buildContainerArgs(
+@@ -417,6 +473,11 @@ function buildContainerArgs(
      args.push('-e', 'HOME=/home/node');
    }
  
@@ -11884,7 +12003,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
    for (const mount of mounts) {
      if (mount.readonly) {
        args.push(...readonlyMountArgs(mount.hostPath, mount.containerPath));
-@@ -449,13 +503,25 @@ export async function runContainerAgent(
+@@ -449,13 +510,25 @@ export async function runContainerAgent(
    const safeName = group.folder.replace(/[^a-zA-Z0-9-]/g, '-');
    const containerName = `nanoclaw-${safeName}-${Date.now()}`;
    const proxyToken = randomBytes(32).toString('hex');
@@ -11916,7 +12035,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
      .join(' ');
  
    logger.debug(
-@@ -477,6 +543,7 @@ export async function runContainerAgent(
+@@ -477,6 +550,7 @@ export async function runContainerAgent(
        containerName,
        mountCount: mounts.length,
        isMain: input.isMain,
@@ -11924,7 +12043,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
      },
      'Spawning container agent',
    );
-@@ -486,7 +553,9 @@ export async function runContainerAgent(
+@@ -486,7 +560,9 @@ export async function runContainerAgent(
    ensureDirInTree(groupDir, 'logs');
  
    return new Promise((resolve) => {
@@ -11935,7 +12054,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..5f8265fc36be2833ffad086de1e18dc8
      const container = spawn(CONTAINER_RUNTIME_BIN, containerArgs, {
        stdio: ['pipe', 'pipe', 'pipe'],
      });
-@@ -674,6 +743,7 @@ export async function runContainerAgent(
+@@ -674,6 +750,7 @@ export async function runContainerAgent(
          `Timestamp: ${new Date().toISOString()}`,
          `Group: ${group.name}`,
          `IsMain: ${input.isMain}`,
@@ -30263,6 +30382,125 @@ index cc2c2810d96d86f312f77509c25326b1c7834d1b..7e7a7dae5fdf67d6052e2b976b97e5cd
      );
      if (matches.length !== 1) {
        return {
+diff --git a/src/runner-cache.test.ts b/src/runner-cache.test.ts
+index 253456b519bd374e7e2a2ece1b6f22236c10d6b8..5004c91874e73764f1897c4e2b33ff23b9ef7569 100644
+--- a/src/runner-cache.test.ts
++++ b/src/runner-cache.test.ts
+@@ -19,6 +19,25 @@ function touch(file: string, whenMs: number): void {
+ }
+ 
+ describe('runnerSourceNeedsCopy', () => {
++  it.each(['edit', 'hard link', 'symlink', 'extra link'])(
++    'refreshes a newer cache after tampering (%s)',
++    (kind) => {
++      const src = tree({ 'index.ts': 'a' });
++      const cache = tree({ 'index.ts': 'a' });
++      const file = path.join(cache, 'index.ts');
++      if (kind === 'edit') fs.writeFileSync(file, 'modified');
++      if (kind === 'hard link') fs.linkSync(file, path.join(tree({}), 'alias'));
++      if (kind === 'symlink') {
++        fs.unlinkSync(file);
++        fs.symlinkSync(path.join(src, 'index.ts'), file);
++      }
++      if (kind === 'extra link')
++        fs.symlinkSync(file, path.join(cache, 'extra.ts'));
++      touch(file, Date.now() + 10_000);
++      expect(runnerSourceNeedsCopy(src, cache, false)).toBe(true);
++    },
++  );
++
+   it('copies when the cache is missing', () => {
+     const src = tree({ 'index.ts': 'a' });
+     expect(runnerSourceNeedsCopy(src, path.join(src, 'nope'), false)).toBe(
+diff --git a/src/runner-cache.ts b/src/runner-cache.ts
+index 1bde9c7a699b7a6224cb4884696c36d61e79ab78..6001c0cfeeed7203152fba9b962e68006dda02af 100644
+--- a/src/runner-cache.ts
++++ b/src/runner-cache.ts
+@@ -1,6 +1,6 @@
+ /**
+  * Per-group agent-runner source cache: decide whether the cached copy under
+- * data/sessions/<group>/agent-runner-src is stale.
++ * data/sessions/<group>/agent-runner-src-ro is stale.
+  *
+  * Comparing only `index.ts` mtimes would let a deploy that changes any
+  * OTHER runner file (ipc-mcp-stdio.ts, a new module) leave every existing
+@@ -10,27 +10,25 @@
+ import fs from 'fs';
+ import path from 'path';
+ 
+-class WalkLimitExceeded extends Error {}
++class UnsafeRunnerTree extends Error {}
+ 
+ function walk(dir: string, rel: string, budget: { left: number }): string[] {
+   const out: string[] = [];
+   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+-    if (--budget.left < 0) throw new WalkLimitExceeded();
++    if (--budget.left < 0) throw new UnsafeRunnerTree();
+     const relPath = rel ? path.join(rel, entry.name) : entry.name;
+     if (entry.isDirectory()) {
+       out.push(...walk(path.join(dir, entry.name), relPath, budget));
+     } else if (entry.isFile()) {
+       out.push(relPath);
++    } else {
++      throw new UnsafeRunnerTree();
+     }
+   }
+   return out;
+ }
+ 
+-/**
+- * The cache is agent-writable and persistent, so its size is not under host
+- * control. Inspection is bounded: a tree over the budget is not walked
+- * further, it is simply refreshed (wiped and recopied) — the safe outcome.
+- */
++// Bound the work even if the on-disk cache was damaged.
+ export const DEFAULT_MAX_CACHE_ENTRIES = 5000;
+ 
+ /**
+@@ -44,7 +42,8 @@ export function runnerSourceNeedsCopy(
+   opts: { maxCacheEntries?: number } = {},
+ ): boolean {
+   if (force) return true;
+-  if (!fs.existsSync(cachedDir)) return true;
++  if (!fs.lstatSync(cachedDir, { throwIfNoEntry: false })?.isDirectory())
++    return true;
+   const limit = opts.maxCacheEntries ?? DEFAULT_MAX_CACHE_ENTRIES;
+   // The source tree is host-controlled and small; only the cache is bounded.
+   const srcFiles = walk(srcDir, '', { left: Number.POSITIVE_INFINITY });
+@@ -53,20 +52,26 @@ export function runnerSourceNeedsCopy(
+   try {
+     cachedFiles = walk(cachedDir, '', { left: limit });
+   } catch (err) {
+-    if (err instanceof WalkLimitExceeded) return true;
++    if (err instanceof UnsafeRunnerTree) return true;
+     throw err;
+   }
+   // A file deleted or renamed upstream must not linger in the cache: the
+   // runner compiles src/**/* and a stale module can break startup.
+-  if (cachedFiles.some((rel) => !srcSet.has(rel))) return true;
++  if (
++    cachedFiles.length !== srcFiles.length ||
++    cachedFiles.some((rel) => !srcSet.has(rel))
++  )
++    return true;
+   for (const rel of srcFiles) {
+-    const cached = path.join(cachedDir, rel);
+-    if (!fs.existsSync(cached)) return true;
++    const cached = fs.lstatSync(path.join(cachedDir, rel));
++    const source = fs.statSync(path.join(srcDir, rel));
+     if (
+-      fs.statSync(path.join(srcDir, rel)).mtimeMs > fs.statSync(cached).mtimeMs
+-    ) {
++      !cached.isFile() ||
++      cached.nlink !== 1 ||
++      cached.size !== source.size ||
++      cached.mtimeMs < source.mtimeMs
++    )
+       return true;
+-    }
+   }
+   return false;
+ }
 diff --git a/src/secret-compare.test.ts b/src/secret-compare.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..56c4b2a53a3a569a2ba6fea8bce449a6494b2c66

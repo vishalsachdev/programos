@@ -1208,6 +1208,7 @@ Do these once, in this order, before the first test message:
    the checkout, that the origin comes from host settings, and that the credential
    reads the origin and can push (a dry run).
 6. Build the container image (`container/build.sh`).
+   The runner code is mounted read-only. For upgrades stop all agent containers first (see `docs/deployment.md`, step 8).
 7. Set `INSTITUTION_DOMAIN` and `ADMIN_AUTHOR_EMAILS` in `.env` before the first
    start with the real program repo: the institution's mail domain, and the
    admin's real git author emails. The host refuses to start when either is

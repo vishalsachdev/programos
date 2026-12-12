@@ -1,3 +1,7 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
 import crypto from 'crypto';
 import { EventEmitter } from 'events';
 
@@ -206,6 +210,103 @@ describe('GitHub protected-path tripwire', () => {
     expect(alertOwner).not.toHaveBeenCalled();
   });
 
+  it('audits omitted commits and checks a protected path also edited by a listed admin', async () => {
+    const { execFile, execFileSync } =
+      await vi.importActual<typeof import('child_process')>('child_process');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'push-range-'));
+    const git = (...args: string[]) =>
+      execFileSync(
+        'git',
+        [
+          '-C',
+          dir,
+          '-c',
+          'user.name=Test',
+          '-c',
+          'user.email=avery@example.edu',
+          '-c',
+          'commit.gpgsign=false',
+          '-c',
+          'core.hooksPath=/dev/null',
+          ...args,
+        ],
+        { encoding: 'utf8' },
+      ).trim();
+    try {
+      git('init', '-q');
+      git('commit', '--allow-empty', '-qm', 'base');
+      const before = git('rev-parse', 'HEAD');
+      fs.mkdirSync(path.join(dir, 'program'));
+      const commits = Array.from({ length: 22 }, (_, i) => {
+        const file = i <= 1 ? 'program/roles.md' : 'program/notes.md';
+        fs.writeFileSync(path.join(dir, file), String(i));
+        git('add', file);
+        const email = i === 0 ? 'other@example.edu' : 'avery@example.edu';
+        git('commit', '--author', 'Test <' + email + '>', '-qm', 'edit ' + i);
+        return {
+          id: git('rev-parse', 'HEAD'),
+          author: { name: 'Test', email },
+          timestamp: '2026-08-10T12:00:00Z',
+          message: 'edit ' + i,
+          modified: [file],
+        };
+      });
+      execFileMock.mockImplementation((cmd, args, options, cb) =>
+        execFile(
+          cmd,
+          ['-C', dir, ...args.slice(2)],
+          options,
+          (err, stdout, stderr) => cb(err, { stdout, stderr }),
+        ),
+      );
+      vi.mocked(logTerminalCommit).mockClear();
+      const alert = await deliverPush({
+        before,
+        after: commits[21].id,
+        authorEmail: '',
+        modified: [],
+        commits: commits.slice(1, 21),
+      });
+      expect(alert.statusCode()).toBe(200);
+      expect
+        .soft(
+          vi
+            .mocked(logTerminalCommit)
+            .mock.calls.map(([c]) => c.sha)
+            .sort(),
+        )
+        .toEqual(commits.map((c) => c.id).sort());
+      expect(alert).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining(commits[0].id.slice(0, 12)),
+      );
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }, 15000);
+
+  it('fails delivery but still checks listed paths against the range when history is unavailable', async () => {
+    execFileMock.mockImplementation((_cmd, args, _opts, cb) => {
+      if (args.includes('log')) return cb(new Error('history unavailable'));
+      cb(null, {
+        stdout: args.includes('diff') ? 'program/roles.md\n' : '',
+        stderr: '',
+      });
+    });
+    const alert = await deliverPush({
+      authorEmail: '',
+      modified: [],
+      commits: Array.from({ length: 20 }, (_, i) => ({
+        id: String(i).padStart(40, '0'),
+        author: { email: 'avery@example.edu' },
+        modified: ['program/roles.md'],
+      })),
+    });
+    expect.soft(alert.statusCode()).toBe(500);
+    expect(alert).toHaveBeenCalledWith(
+      expect.stringContaining('program/roles.md'),
+    );
+  });
+
   it('runs range-diff coverage for a possibly-truncated (20-commit) push', async () => {
     const alertOwner = await deliverPush({
       authorEmail: 'faculty@example.com',
@@ -348,7 +449,7 @@ async function deliverPush({
   handleGithubPushRequest(req as never, res as never, secret, alertOwner);
   req.emit('data', Buffer.from(payload));
   req.emit('end');
-  await vi.waitFor(() => expect(statusCode).not.toBe(0));
+  await vi.waitFor(() => expect(statusCode).not.toBe(0), { timeout: 5000 });
   return Object.assign(alertOwner, {
     statusCode: () => statusCode,
     responseBody: () => responseBody,

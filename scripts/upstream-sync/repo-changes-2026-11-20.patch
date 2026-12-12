@@ -3155,10 +3155,10 @@ index d76f58e74fa5b16aecd27f5c2fdea37e8fb694c2..e1beae17b27c7dcf11c8b401caa7696b
      "typescript-eslint": "^8.35.0",
 diff --git a/scripts/check-container-egress.ts b/scripts/check-container-egress.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..24b4d7cb31f825f1bc3831d2e877d7c44224af07
+index 0000000000000000000000000000000000000000..901753e4967ac7c7061bece76c31d7ea3692980f
 --- /dev/null
 +++ b/scripts/check-container-egress.ts
-@@ -0,0 +1,270 @@
+@@ -0,0 +1,267 @@
 +#!/usr/bin/env tsx
 +/**
 + * First-start check for the agent container's network and the push path.
@@ -3197,6 +3197,7 @@ index 0000000000000000000000000000000000000000..24b4d7cb31f825f1bc3831d2e877d7c4
 +import {
 +  CLOUD_METADATA_ADDRESS,
 +  METADATA_PROBE,
++  metadataAdvice,
 +  metadataVerdict,
 +} from '../src/cloud-metadata.js';
 +import { CONTAINER_IMAGE } from '../src/config.js';
@@ -3325,11 +3326,7 @@ index 0000000000000000000000000000000000000000..24b4d7cb31f825f1bc3831d2e877d7c4
 +  report(
 +    verdict === 'silent',
 +    `cloud metadata address is unreachable (${CLOUD_METADATA_ADDRESS})`,
-+    verdict === 'answered'
-+      ? 'A cloud metadata service answers. On Azure it gives a token for any identity attached to the VM, even one ProgramOS does not use. Set CONTAINER_NETWORK=restricted, restart the host and run this check again.'
-+      : verdict === 'unknown'
-+        ? `The check did not run: ${metadata.out || 'no output'}`
-+        : '',
++    metadataAdvice(verdict, mode, metadata.out),
 +  );
 +
 +  // 3. A commit made in the container reaches the remote through the host.
@@ -11945,15 +11942,16 @@ index 2e9a42f5214e971a55d369ccee830e4f5b1c960f..1b4c7c5d9aa46943262632d2179cb1c7
      makeDb(hostDb, ['keep-me']);
 diff --git a/src/cloud-metadata.test.ts b/src/cloud-metadata.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..90baae44d3c38a9ef4e8f2e3cb768e30db59abf2
+index 0000000000000000000000000000000000000000..aecf1a407825eb4b0bc635562956fef635df5c4f
 --- /dev/null
 +++ b/src/cloud-metadata.test.ts
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,71 @@
 +import { describe, expect, it } from 'vitest';
 +
 +import {
 +  CLOUD_METADATA_ADDRESS,
 +  METADATA_PROBE,
++  metadataAdvice,
 +  metadataVerdict,
 +} from './cloud-metadata.js';
 +
@@ -11968,6 +11966,22 @@ index 0000000000000000000000000000000000000000..90baae44d3c38a9ef4e8f2e3cb768e30
 +    expect(METADATA_PROBE).toContain('%{http_code}');
 +  });
 +
++  it('never goes through a proxy Docker passes into the container', () => {
++    // A proxy that does not answer would read as "unreachable" while the
++    // direct path is open.
++    expect(METADATA_PROBE).toContain("--noproxy '*'");
++  });
++
++  it('ends the status with a newline, so stderr cannot run into it', () => {
++    expect(METADATA_PROBE).toContain("'status=%{http_code}\\n'");
++    expect(metadataVerdict('status=400WARNING: the platform differs')).toBe(
++      'answered',
++    );
++    expect(metadataVerdict('status=000WARNING: the platform differs')).toBe(
++      'silent',
++    );
++  });
++
 +  it('counts any HTTP answer as reachable, on any cloud', () => {
 +    for (const code of ['200', '400', '401', '403', '404'])
 +      expect(metadataVerdict(`status=${code}`)).toBe('answered');
@@ -11978,16 +11992,37 @@ index 0000000000000000000000000000000000000000..90baae44d3c38a9ef4e8f2e3cb768e30
 +  });
 +
 +  it('never reads a probe that did not run as unreachable', () => {
-+    for (const out of ['', 'sh: 1: curl: not found', 'status=', 'status=abc'])
++    for (const out of [
++      '',
++      'sh: 1: curl: not found',
++      'status=',
++      'status=abc',
++      'status=4000',
++    ])
 +      expect(metadataVerdict(out)).toBe('unknown');
++  });
++
++  it('gives advice that fits the network in use', () => {
++    expect(metadataAdvice('silent', 'open', '')).toBe('');
++    const open = metadataAdvice('answered', 'open', '');
++    expect(open).toContain('CONTAINER_NETWORK=restricted');
++    // Already restricted: say the network does not keep it out, and do not
++    // point at a change that was already made.
++    const restricted = metadataAdvice('answered', 'restricted', '');
++    expect(restricted).not.toContain('Set CONTAINER_NETWORK=restricted');
++    expect(restricted).toContain('restricted network');
++    expect(restricted).toContain('Do not accept mail');
++    expect(
++      metadataAdvice('unknown', 'restricted', 'curl: not found'),
++    ).toContain('curl: not found');
 +  });
 +});
 diff --git a/src/cloud-metadata.ts b/src/cloud-metadata.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..9c23b9ccf1e51954093af239f26ca2fb6da6dcf4
+index 0000000000000000000000000000000000000000..94319fa15698f694d27a56370ebdf8ce9cd04f46
 --- /dev/null
 +++ b/src/cloud-metadata.ts
-@@ -0,0 +1,35 @@
+@@ -0,0 +1,51 @@
 +/**
 + * The cloud metadata address, checked from inside the agent container by
 + * scripts/check-container-egress.ts (issue 111).
@@ -12002,11 +12037,13 @@ index 0000000000000000000000000000000000000000..9c23b9ccf1e51954093af239f26ca2fb
 +export const CLOUD_METADATA_ADDRESS = '169.254.169.254';
 +
 +/**
-+ * Shell for the agent image. Prints `status=<code>`: an HTTP status when
-+ * anything answers, `000` when nothing does within five seconds.
++ * Shell for the agent image. Prints `status=<code>` on its own line: an HTTP
++ * status when anything answers, `000` when nothing does within five seconds.
++ * Never through a proxy: Docker passes the client's proxy settings into new
++ * containers, and a proxy that does not answer would look like no route.
 + */
 +export const METADATA_PROBE =
-+  "curl -s -m 5 -o /dev/null -w 'status=%{http_code}' " +
++  "curl -s -m 5 --noproxy '*' -o /dev/null -w 'status=%{http_code}\\n' " +
 +  "-H 'Metadata: true' " +
 +  `'http://${CLOUD_METADATA_ADDRESS}/metadata/instance?api-version=2021-02-01'`;
 +
@@ -12019,9 +12056,23 @@ index 0000000000000000000000000000000000000000..9c23b9ccf1e51954093af239f26ca2fb
 +export function metadataVerdict(
 +  out: string,
 +): 'answered' | 'silent' | 'unknown' {
-+  const code = /status=(\d{3})\b/.exec(out)?.[1];
++  const code = /status=(\d{3})(?!\d)/.exec(out)?.[1];
 +  if (!code) return 'unknown';
 +  return code === '000' ? 'silent' : 'answered';
++}
++
++/** What the first-start check tells the operator, by verdict and network. */
++export function metadataAdvice(
++  verdict: 'answered' | 'silent' | 'unknown',
++  mode: 'open' | 'restricted',
++  out: string,
++): string {
++  if (verdict === 'silent') return '';
++  if (verdict === 'unknown')
++    return `The check did not run: ${out || 'no output'}`;
++  if (mode === 'open')
++    return 'A cloud metadata service answers. On Azure it gives a token for any identity attached to the VM, even one ProgramOS does not use. Set CONTAINER_NETWORK=restricted, restart the host and run this check again.';
++  return 'A cloud metadata service answers even on the restricted network: on this machine it does not keep the container from the address. Do not accept mail. Block container traffic to the address on the host, run this check again, and report it (issue 111).';
 +}
 diff --git a/src/config.ts b/src/config.ts
 index c4c5543928a92309d50c25511c4937b287a2f666..fa3ae0aac1cd440180d7c6aad6c94514ce79f22d 100644

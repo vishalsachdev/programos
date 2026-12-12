@@ -36,6 +36,7 @@ import path from 'path';
 import {
   CLOUD_METADATA_ADDRESS,
   METADATA_PROBE,
+  metadataAdvice,
   metadataVerdict,
 } from '../src/cloud-metadata.js';
 import { CONTAINER_IMAGE } from '../src/config.js';
@@ -164,11 +165,7 @@ async function main(): Promise<void> {
   report(
     verdict === 'silent',
     `cloud metadata address is unreachable (${CLOUD_METADATA_ADDRESS})`,
-    verdict === 'answered'
-      ? 'A cloud metadata service answers. On Azure it gives a token for any identity attached to the VM, even one ProgramOS does not use. Set CONTAINER_NETWORK=restricted, restart the host and run this check again.'
-      : verdict === 'unknown'
-        ? `The check did not run: ${metadata.out || 'no output'}`
-        : '',
+    metadataAdvice(verdict, mode, metadata.out),
   );
 
   // 3. A commit made in the container reaches the remote through the host.

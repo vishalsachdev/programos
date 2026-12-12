@@ -260,6 +260,20 @@ describe('container-runner model provider', () => {
     );
   });
 
+  it('Foundry Entra selected: the container still gets only a placeholder', async () => {
+    setEnv({
+      MODEL_PROVIDERS: 'foundry',
+      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+    });
+    const { env, args } = await runOnce();
+    expect(env.get('CLAUDE_CODE_USE_FOUNDRY')).toBe('1');
+    expect(env.get('ANTHROPIC_FOUNDRY_API_KEY')).toBe('placeholder');
+    expect([...env.values()].join(' ')).not.toContain('Bearer ');
+    expect(args.join(' ')).not.toContain('FOUNDRY_MANAGED_IDENTITY');
+  });
+
   it('Foundry selected: the base URL carries the path of a custom Foundry URL', async () => {
     setEnv({
       ...FOUNDRY_ENV,

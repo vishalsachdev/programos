@@ -9,7 +9,9 @@
  * Settings are read from `.env` (they are secrets or sit beside secrets).
  * Breaker state is in memory only: a restart forgets it.
  */
+import { containerNetworkMode } from './container-runtime.js';
 import { readEnvFile } from './env.js';
+import type { FoundryAuth } from './foundry-auth.js';
 import { logger } from './logger.js';
 
 export type ModelProvider = 'anthropic' | 'foundry';
@@ -23,7 +25,9 @@ const FOUNDRY_KEY_HEADERS = ['api-key', 'x-api-key'];
 export interface FoundrySettings {
   /** Real base URL, e.g. https://name.services.ai.azure.com/anthropic */
   baseUrl: URL;
-  apiKey: string;
+  auth: FoundryAuth;
+  /** Kept for callers that only use the API-key mode. */
+  apiKey?: string;
   /** Header that carries the key when the caller sent no key header. */
   keyHeader: string;
   /** Deployment names. Each is optional. */
@@ -45,6 +49,12 @@ const FOUNDRY_KEYS = [
   'ANTHROPIC_FOUNDRY_RESOURCE',
   'ANTHROPIC_FOUNDRY_BASE_URL',
   'ANTHROPIC_FOUNDRY_API_KEY',
+  'FOUNDRY_AUTH_MODE',
+  'FOUNDRY_ENTRA_TENANT_ID',
+  'FOUNDRY_ENTRA_CLIENT_ID',
+  'FOUNDRY_ENTRA_CLIENT_SECRET',
+  'FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
+  'FOUNDRY_MANAGED_IDENTITY',
   'FOUNDRY_KEY_HEADER',
   'FOUNDRY_AGENT_MODEL',
   'FOUNDRY_GATE_MODEL',
@@ -53,6 +63,10 @@ const FOUNDRY_KEYS = [
   'FOUNDRY_HAIKU_MODEL',
 ];
 
+function managedIdentityEnabled(value: string | undefined): boolean {
+  return ['1', 'true', 'on'].includes((value || '').toLowerCase());
+}
+
 function parseFoundry(env: Record<string, string>): FoundrySettings {
   const resource = env.ANTHROPIC_FOUNDRY_RESOURCE;
   const rawBase = env.ANTHROPIC_FOUNDRY_BASE_URL;
@@ -60,22 +74,89 @@ function parseFoundry(env: Record<string, string>): FoundrySettings {
     throw new Error(
       'Foundry needs ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL in .env',
     );
-  if (!env.ANTHROPIC_FOUNDRY_API_KEY)
-    throw new Error('Foundry needs ANTHROPIC_FOUNDRY_API_KEY in .env');
+  const authMode = (env.FOUNDRY_AUTH_MODE || 'api-key').toLowerCase();
+  if (authMode !== 'api-key' && authMode !== 'entra')
+    throw new Error('FOUNDRY_AUTH_MODE must be api-key or entra');
+  let auth: FoundrySettings['auth'];
+  if (authMode === 'api-key') {
+    if (
+      env.FOUNDRY_ENTRA_TENANT_ID ||
+      env.FOUNDRY_ENTRA_CLIENT_ID ||
+      env.FOUNDRY_ENTRA_CLIENT_SECRET ||
+      env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH ||
+      env.FOUNDRY_MANAGED_IDENTITY
+    )
+      throw new Error(
+        'FOUNDRY_AUTH_MODE=api-key cannot be combined with Entra settings',
+      );
+    if (!env.ANTHROPIC_FOUNDRY_API_KEY)
+      throw new Error(
+        'Foundry API-key authentication needs ANTHROPIC_FOUNDRY_API_KEY in .env',
+      );
+    auth = { mode: 'api-key', apiKey: env.ANTHROPIC_FOUNDRY_API_KEY };
+  } else {
+    const identityFlag = (env.FOUNDRY_MANAGED_IDENTITY || '').toLowerCase();
+    const managedIdentity = managedIdentityEnabled(identityFlag);
+    if (!managedIdentity && !['', '0', 'false', 'off'].includes(identityFlag))
+      throw new Error('FOUNDRY_MANAGED_IDENTITY must be 1 or 0');
+    if (env.ANTHROPIC_FOUNDRY_API_KEY)
+      throw new Error(
+        'FOUNDRY_AUTH_MODE=entra cannot be combined with ANTHROPIC_FOUNDRY_API_KEY',
+      );
+    if (
+      env.FOUNDRY_ENTRA_CLIENT_SECRET &&
+      env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH
+    )
+      throw new Error(
+        'Choose one of FOUNDRY_ENTRA_CLIENT_SECRET or FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
+      );
+    if (
+      managedIdentity &&
+      (env.FOUNDRY_ENTRA_TENANT_ID ||
+        env.FOUNDRY_ENTRA_CLIENT_SECRET ||
+        env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH)
+    )
+      throw new Error(
+        'FOUNDRY_MANAGED_IDENTITY cannot be combined with service-principal credentials',
+      );
+    if (
+      !managedIdentity &&
+      (!env.FOUNDRY_ENTRA_TENANT_ID ||
+        !env.FOUNDRY_ENTRA_CLIENT_ID ||
+        (!env.FOUNDRY_ENTRA_CLIENT_SECRET &&
+          !env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH))
+    )
+      throw new Error(
+        'Foundry Entra authentication needs FOUNDRY_MANAGED_IDENTITY=1, or FOUNDRY_ENTRA_TENANT_ID, FOUNDRY_ENTRA_CLIENT_ID and FOUNDRY_ENTRA_CLIENT_SECRET or FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
+      );
+    auth = {
+      mode: 'entra',
+      tenantId: env.FOUNDRY_ENTRA_TENANT_ID,
+      clientId: env.FOUNDRY_ENTRA_CLIENT_ID,
+      clientSecret: env.FOUNDRY_ENTRA_CLIENT_SECRET,
+      clientCertificatePath: env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH,
+      managedIdentity,
+    };
+  }
   if (!rawBase && !/^[a-z0-9][a-z0-9-]*$/i.test(resource))
     throw new Error(
       'ANTHROPIC_FOUNDRY_RESOURCE must be the resource name only (letters, digits, hyphens)',
     );
-  let baseUrl: URL;
-  try {
-    baseUrl = new URL(
-      rawBase || `https://${resource}.services.ai.azure.com/anthropic`,
-    );
-  } catch {
+  const address =
+    rawBase || `https://${resource}.services.ai.azure.com/anthropic`;
+  if (!URL.canParse(address))
     throw new Error('ANTHROPIC_FOUNDRY_BASE_URL is not a valid URL');
-  }
+  const baseUrl = new URL(address);
   if (baseUrl.protocol !== 'https:' && baseUrl.protocol !== 'http:')
     throw new Error('ANTHROPIC_FOUNDRY_BASE_URL must be an http(s) URL');
+  if (
+    auth.mode === 'entra' &&
+    baseUrl.protocol === 'http:' &&
+    !['127.0.0.1', '[::1]', 'localhost'].includes(baseUrl.hostname)
+  )
+    throw new Error(
+      'ANTHROPIC_FOUNDRY_BASE_URL must use https outside a local test server',
+    );
   const keyHeader = (
     env.FOUNDRY_KEY_HEADER || DEFAULT_FOUNDRY_KEY_HEADER
   ).toLowerCase();
@@ -83,7 +164,8 @@ function parseFoundry(env: Record<string, string>): FoundrySettings {
     throw new Error('FOUNDRY_KEY_HEADER must be api-key or x-api-key');
   return {
     baseUrl,
-    apiKey: env.ANTHROPIC_FOUNDRY_API_KEY,
+    auth,
+    apiKey: auth.mode === 'api-key' ? auth.apiKey : undefined,
     keyHeader,
     agentModel: env.FOUNDRY_AGENT_MODEL,
     gateModel: env.FOUNDRY_GATE_MODEL,
@@ -129,6 +211,17 @@ export function readPrimaryProviderName(): string | null {
     .map((n) => n.trim().toLowerCase())
     .find((n) => n);
   return first ?? null;
+}
+
+// The sensor may select Foundry even when the agent uses only Anthropic.
+// Resolve its settings the same way at startup and when checking a reply.
+export function readSensorProviderName(): string {
+  return (
+    process.env.SENSOR_PROVIDER ||
+    readEnvFile(['SENSOR_PROVIDER']).SENSOR_PROVIDER ||
+    readPrimaryProviderName() ||
+    'anthropic'
+  ).toLowerCase();
 }
 
 function positiveInt(raw: string | undefined, name: string, fallback: number) {
@@ -229,6 +322,26 @@ export function getModelProviderConfig(): ModelProviderConfig {
   return config;
 }
 
+// Check even a backup provider before starting containers or accepting mail.
+export function assertFoundryNetwork(): void {
+  const auth = getModelProviderConfig().foundry?.auth;
+  // A sensor configuration error stops its requests, but cannot prevent a
+  // container from reaching VM metadata. Check the switch before parsing
+  // any other sensor credentials, even if its resource name is missing.
+  const managedIdentity = auth
+    ? auth.mode === 'entra' && auth.managedIdentity
+    : process.env.BEHAVIOUR_SENSOR_DISABLED !== '1' &&
+      readSensorProviderName() === 'foundry' &&
+      managedIdentityEnabled(
+        readEnvFile(['FOUNDRY_MANAGED_IDENTITY']).FOUNDRY_MANAGED_IDENTITY,
+      );
+  if (managedIdentity && containerNetworkMode() === 'open') {
+    throw new Error(
+      'FOUNDRY_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open because a container could obtain the VM identity token. Set CONTAINER_NETWORK=restricted.',
+    );
+  }
+}
+
 /** Called on a provider change with a short text. It must not throw. */
 export function setProviderChangeNotifier(
   fn: ((text: string) => void) | null,
@@ -258,6 +371,8 @@ export interface UpstreamResult {
   status?: number;
   /** True when the upstream could not be reached. */
   networkError?: boolean;
+  /** The host could not obtain an Entra token. Never includes token content. */
+  credentialError?: boolean;
 }
 
 /**
@@ -265,6 +380,7 @@ export interface UpstreamResult {
  * does not count. Never includes request or response content.
  */
 export function failureReason(result: UpstreamResult): string | null {
+  if (result.credentialError) return 'Entra token error';
   if (result.networkError) return 'network error';
   const s = result.status;
   if (s === 401 || s === 403) return `auth error (${s})`;

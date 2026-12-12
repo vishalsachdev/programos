@@ -32,8 +32,9 @@ import { readEnvFile } from './env.js';
 import {
   messagesUrl,
   readFoundrySettings,
-  readPrimaryProviderName,
+  readSensorProviderName,
 } from './model-provider.js';
+import { foundryBearerToken, FoundryAuth } from './foundry-auth.js';
 import { logger } from './logger.js';
 import { getRepoReader } from './repo-reader.js';
 import { ensureHostRepo, getHostRepoPath } from './host-repo.js';
@@ -1111,7 +1112,8 @@ export interface SensorTarget {
   provider: 'anthropic' | 'foundry';
   url: string;
   keyHeader: string;
-  apiKey: string;
+  apiKey?: string;
+  foundryAuth?: FoundryAuth;
 }
 
 /**
@@ -1132,12 +1134,7 @@ export interface SensorTarget {
  * missing; it never picks another destination instead.
  */
 export function resolveSensorTarget(): SensorTarget | { error: string } {
-  const provider = (
-    process.env.SENSOR_PROVIDER ||
-    readEnvFile(['SENSOR_PROVIDER']).SENSOR_PROVIDER ||
-    readPrimaryProviderName() ||
-    'anthropic'
-  ).toLowerCase();
+  const provider = readSensorProviderName();
   if (provider === 'foundry') {
     try {
       const foundry = readFoundrySettings();
@@ -1145,7 +1142,9 @@ export function resolveSensorTarget(): SensorTarget | { error: string } {
         provider,
         url: messagesUrl(foundry.baseUrl),
         keyHeader: foundry.keyHeader,
-        apiKey: foundry.apiKey,
+        ...(foundry.auth.mode === 'api-key'
+          ? { apiKey: foundry.auth.apiKey }
+          : { foundryAuth: foundry.auth }),
       });
     } catch {
       return { error: 'no-foundry-settings' };
@@ -1196,11 +1195,16 @@ async function callSensorModel(
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), SENSOR_TIMEOUT_MS);
   try {
+    const credentialHeaders: Record<string, string> = {};
+    if (target.foundryAuth?.mode === 'entra') {
+      credentialHeaders.authorization = `Bearer ${await foundryBearerToken(target.foundryAuth)}`;
+    } else if (target.apiKey)
+      credentialHeaders[target.keyHeader] = target.apiKey;
     const resp = await fetch(target.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        [target.keyHeader]: target.apiKey,
+        ...credentialHeaders,
         'anthropic-version': '2023-06-01',
       },
       body: JSON.stringify({

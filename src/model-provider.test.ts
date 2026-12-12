@@ -90,6 +90,94 @@ describe('model provider settings', () => {
     expect(foundry!.keyHeader).toBe('api-key');
   });
 
+  it('accepts Entra managed identity without a Foundry API key', () => {
+    setEnv({
+      MODEL_PROVIDERS: 'foundry',
+      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+      FOUNDRY_ENTRA_CLIENT_ID: 'user-assigned-client-id',
+    });
+    expect(loadModelProviderConfig().foundry!.auth).toMatchObject({
+      mode: 'entra',
+      managedIdentity: true,
+      clientId: 'user-assigned-client-id',
+    });
+  });
+
+  it.each([
+    [
+      'api key mode plus Entra identity',
+      {
+        MODEL_PROVIDERS: 'foundry',
+        ...FOUNDRY_ENV,
+        FOUNDRY_MANAGED_IDENTITY: '1',
+      },
+      /cannot be combined/,
+    ],
+    [
+      'Entra mode plus API key',
+      {
+        MODEL_PROVIDERS: 'foundry',
+        ...FOUNDRY_ENV,
+        FOUNDRY_AUTH_MODE: 'entra',
+        FOUNDRY_MANAGED_IDENTITY: '1',
+      },
+      /cannot be combined/,
+    ],
+    [
+      'Entra secret and certificate',
+      {
+        MODEL_PROVIDERS: 'foundry',
+        ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+        FOUNDRY_AUTH_MODE: 'entra',
+        FOUNDRY_ENTRA_TENANT_ID: 'tenant',
+        FOUNDRY_ENTRA_CLIENT_ID: 'client',
+        FOUNDRY_ENTRA_CLIENT_SECRET: 'secret',
+        FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH: '/private/cert.pem',
+      },
+      /Choose one/,
+    ],
+  ])(
+    'rejects conflicting Foundry authentication inputs: %s',
+    (_name, env, expected) => {
+      setEnv(env);
+      expect(() => loadModelProviderConfig()).toThrow(expected);
+    },
+  );
+
+  it('retains the existing API key configuration for local network gateways', () => {
+    setEnv({
+      ...BOTH,
+      ANTHROPIC_FOUNDRY_BASE_URL: 'http://gateway.example.edu/anthropic',
+    });
+    expect(loadModelProviderConfig().foundry!.auth.mode).toBe('api-key');
+  });
+
+  it('rejects an invalid managed identity switch instead of silently selecting a service principal', () => {
+    setEnv({
+      MODEL_PROVIDERS: 'foundry',
+      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: 'treu',
+      FOUNDRY_ENTRA_TENANT_ID: 'tenant',
+      FOUNDRY_ENTRA_CLIENT_ID: 'client',
+      FOUNDRY_ENTRA_CLIENT_SECRET: 'test',
+    });
+    expect(() => loadModelProviderConfig()).toThrow(/FOUNDRY_MANAGED_IDENTITY/);
+  });
+
+  it('requires HTTPS for a non-local Foundry base URL with Entra', () => {
+    setEnv({
+      MODEL_PROVIDERS: 'foundry',
+      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+      ANTHROPIC_FOUNDRY_BASE_URL: 'http://foundry.example.edu/anthropic',
+    });
+    expect(() => loadModelProviderConfig()).toThrow(/must use https/);
+  });
+
   it('prefers an explicit Foundry base URL and reads the optional settings', () => {
     setEnv({
       ...BOTH,

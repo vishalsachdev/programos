@@ -57,7 +57,10 @@ import {
   storeMessage,
 } from './db.js';
 import { checkEnvFilePermissions, readEnvFile } from './env.js';
-import { setProviderChangeNotifier } from './model-provider.js';
+import {
+  assertFoundryNetwork,
+  setProviderChangeNotifier,
+} from './model-provider.js';
 import { GroupQueue } from './group-queue.js';
 import {
   readGroupTemplate,
@@ -907,6 +910,7 @@ async function main(): Promise<void> {
 
   // OUTBOUND_MAIL_PROVIDER=smtp: only an encrypted, authenticated submission.
   assertOutboundMailConfigured();
+  assertFoundryNetwork();
 
   // EMAIL_AUTH_*: read once from the process environment and `.env`, a
   // value the host does not know stops it, and the mode in effect is logged.

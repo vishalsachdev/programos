@@ -1,5 +1,7 @@
 /** Reply sensor: the URL and key header for each SENSOR_PROVIDER. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import http from 'http';
+import type { AddressInfo } from 'net';
 
 // Hoisted: config.ts reads settings while it is imported.
 const mockEnv = vi.hoisted(() => ({}) as Record<string, string>);
@@ -15,7 +17,9 @@ import {
   evaluateBehaviourReply,
   resolveSensorTarget,
 } from './behaviour-sensor.js';
+import { resetFoundryAuthForTests } from './foundry-auth.js';
 
+const nativeFetch = globalThis.fetch;
 const mockFetch = vi.fn();
 vi.stubGlobal('fetch', mockFetch);
 
@@ -51,6 +55,8 @@ describe('sensor provider', () => {
 
   afterEach(() => {
     process.env = { ...saved };
+    resetFoundryAuthForTests();
+    vi.stubGlobal('fetch', mockFetch);
   });
 
   it('default: the Anthropic API with x-api-key', () => {
@@ -149,6 +155,69 @@ describe('sensor provider', () => {
       'anthropic-version': '2023-06-01',
     });
     expect(JSON.stringify(init)).not.toContain('sk-ant-real-key');
+  });
+
+  it('the sensor uses the same host-only Entra token method as Foundry agent runs', async () => {
+    Object.assign(mockEnv, {
+      SENSOR_PROVIDER: 'foundry',
+      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+    });
+    mockFetch
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            access_token: 'sensor-host-token',
+            expires_in: 3600,
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(modelReply('PASS'));
+    await evaluateBehaviourReply(REPLY, stubReader, { refresh: false });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[1][1].headers).toMatchObject({
+      authorization: 'Bearer sensor-host-token',
+    });
+    expect(JSON.stringify(mockFetch.mock.calls[1][1])).not.toContain(
+      'placeholder',
+    );
+  });
+
+  it('sends a host-only bearer token to a local fake Foundry endpoint', async () => {
+    let authorization = '';
+    const server = http.createServer((req, res) => {
+      authorization = String(req.headers.authorization || '');
+      res.setHeader('content-type', 'application/json');
+      res.end(JSON.stringify({ content: [{ type: 'text', text: 'PASS' }] }));
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) => {
+      if (String(input).startsWith('http://169.254.169.254/'))
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              access_token: 'local-sensor-token',
+              expires_in: 3600,
+            }),
+            { status: 200 },
+          ),
+        );
+      return nativeFetch(input, init);
+    });
+    Object.assign(mockEnv, {
+      SENSOR_PROVIDER: 'foundry',
+      ANTHROPIC_FOUNDRY_BASE_URL: `http://127.0.0.1:${port}/anthropic`,
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+    });
+    await evaluateBehaviourReply(REPLY, stubReader, { refresh: false });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    expect(authorization).toBe('Bearer local-sensor-token');
   });
 
   describe('follows the approved endpoint', () => {

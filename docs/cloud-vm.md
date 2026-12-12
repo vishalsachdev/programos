@@ -54,7 +54,7 @@ Only if the model provider is Foundry ([`model-providers.md`](./model-providers.
 - "All Claude models (Hosted on Azure and Hosted on Anthropic infrastructure) support Global Standard deployments. The Hosted on Azure versions of some Claude models are also available for Data Zone Standard (US) deployment.";
 - the base URL has the form `https://<resource name>.services.ai.azure.com/anthropic` (the host setting is `ANTHROPIC_FOUNDRY_RESOURCE` or `ANTHROPIC_FOUNDRY_BASE_URL`).
 
-The key: "Go to your resource in the Azure portal. The Keys & Endpoint section can be found in the Resource Management section. ... You can use either KEY1 or KEY2." ([Authentication in Foundry Tools](https://learn.microsoft.com/en-us/azure/ai-services/authentication)). It goes in `ANTHROPIC_FOUNDRY_API_KEY` in `.env`, never in the container. The code supports a key only, not Microsoft Entra ID (issue 58).
+Authentication can be an API key or Microsoft Entra ID. An API key goes in `ANTHROPIC_FOUNDRY_API_KEY` in `.env`, never in the container. For Entra, the host gets a bearer token using the VM's managed identity or an approved service principal with a certificate or secret. Give that identity access to the Foundry resource, and keep a certificate file and `.env` readable only by the service user. ProgramOS has only local fake-server coverage for this path. [`model-providers.md`](./model-providers.md) lists the required settings and live checks.
 
 ## What was not checked
 

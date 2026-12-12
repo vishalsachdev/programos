@@ -781,8 +781,9 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 - *Not tested:* no agent turn has run against a real model provider on the
   restricted network. On 2026-11-20 real agent containers on that network
   completed a turn against a local stand-in for the provider (API-key mode and
-  OAuth mode); the proxy's refusals have run against stand-ins only. Foundry was
-  not run in a container. `restricted` is not
+  OAuth mode); the proxy's refusals have run against stand-ins only. Foundry ran
+  only in a test container with networking off and the proxy inside it
+  (2026-12-12), not in the agent image or on this network. `restricted` is not
   verified on Docker Desktop or on Docker older than 29. First start, step 9,
   checks the network on the machine in use.
 - *Detail:* "Safety items"; First start, step 9; `SPEC.md` sections 2 and 11;

@@ -119,7 +119,7 @@ The per-run proxy token travels in a header and also in the base URL path (`/_t/
 
 ### Hosted on Azure compatibility
 
-On 2026-12-12 we ran the pinned agent runner (Agent SDK 0.3.281), including its knowledge-base reviewer, through the ProgramOS credential proxy against a local stand-in. We ran with web tools off and again with them enabled. For these local processes we redirected the compiled runner's fixed workspace and temporary paths to a private test directory. **The Docker run remains unverified.** No request reached a live tenant, model or website. The results show what the client requested, not which requests a deployment will accept.
+On 2026-12-12 we ran the pinned agent runner (Agent SDK 0.3.281), including its knowledge-base reviewer, through the ProgramOS credential proxy against a local stand-in. We ran with web tools off and again with them enabled. The first runs were local processes, with the compiled runner's fixed workspace and temporary paths redirected to a private test directory. The same day we repeated both runs in Docker with networking off, from a clean checkout of commit 6b7e936, on an Apple Silicon Mac with Docker Desktop 29.10.1. The SDK ships a separate native binary for each platform, so we built the image for linux/arm64 and again for linux/amd64 under emulation. In both images the request records matched the local records byte for byte, and the seven metadata tests passed. The amd64 image ran under emulation, not on an x86-64 host such as an Azure VM. No request reached a live tenant, model or website. The results show what the client requested, not which requests a deployment will accept.
 
 We compared the incoming requests at the proxy with [Microsoft's Claude API guidance](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude) and [Anthropic's Foundry limits](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) on that date.
 
@@ -134,9 +134,9 @@ The following `anthropic-beta` values appeared in both runs. Neither provider pa
 - Main and reviewer shared `claude-code-20250219`, `interleaved-thinking-2025-05-14`, `context-management-2025-06-27`, `web-search-2025-03-05`, `prompt-caching-scope-2026-01-05`, `mid-conversation-system-2026-04-07`, `mid-conversation-tool-changes-2026-07-01` and `effort-2025-11-24`. The web-search header appeared even with web tools disabled.
 - Only the main requests added `per-turn-control-2026-07-01`, `advanced-tool-use-2025-11-20` and `fallback-credit-2026-06-01`. Foundry does not support the server-side `fallbacks` parameter. The credit label alone is no evidence of that parameter.
 
-#### Repeat in Docker before relying on this result
+#### Repeat in Docker
 
-Use a clean checkout with no credentials. The test image builds the locked runner and proxy without the production browser or entrypoint. Each test run uses loopback only. It prints request metadata and discards prompts. The reviewer check requires the separate reviewer model and instructions. It fails if only the main session runs. A passing trace still leaves the live checks in section 6.
+Use a clean checkout with no credentials. The test image builds the locked runner and proxy without the production browser or entrypoint. Each test run uses loopback only. It prints request metadata and discards prompts. The reviewer check requires the separate reviewer model and instructions. It fails if only the main session runs. A passing trace still leaves the live checks in section 6. To test the x86-64 binary on an Apple Silicon Mac, add `--platform linux/amd64` to `docker build` and to each `docker run`. `docker image rm` does not remove the build cache that the build created.
 
 ```sh
 image="programos-foundry-trace-$$"

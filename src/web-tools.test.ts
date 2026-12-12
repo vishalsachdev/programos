@@ -8,6 +8,7 @@ vi.mock('./env.js', () => ({
 }));
 
 import {
+  _resetWebToolsForTests,
   checkProxyRequest,
   classifyProxyPath,
   type ProxyRequestVerdict,
@@ -23,6 +24,7 @@ const runnerTools = (await import(
 };
 
 afterEach(() => {
+  _resetWebToolsForTests();
   delete process.env.AGENT_WEB_TOOLS;
   delete mockEnv.AGENT_WEB_TOOLS;
 });
@@ -34,16 +36,19 @@ describe('AGENT_WEB_TOOLS on the host', () => {
 
   it('is on for 1, true and on, from the process environment or .env', () => {
     for (const v of ['1', 'true', 'ON']) {
+      _resetWebToolsForTests();
       process.env.AGENT_WEB_TOOLS = v;
       expect(webToolsEnabled()).toBe(true);
     }
     delete process.env.AGENT_WEB_TOOLS;
+    _resetWebToolsForTests();
     mockEnv.AGENT_WEB_TOOLS = '1';
     expect(webToolsEnabled()).toBe(true);
   });
 
   it('stays off for any other value', () => {
     for (const v of ['0', 'false', 'off', 'yes please']) {
+      _resetWebToolsForTests();
       process.env.AGENT_WEB_TOOLS = v;
       expect(webToolsEnabled()).toBe(false);
     }

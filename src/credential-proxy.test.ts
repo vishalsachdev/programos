@@ -1,3 +1,4 @@
+import { _resetWebToolsForTests } from './web-tools.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import http from 'http';
 import type { AddressInfo } from 'net';
@@ -83,6 +84,7 @@ describe('credential-proxy', () => {
   });
 
   async function startProxy(env: Record<string, string>): Promise<number> {
+    _resetWebToolsForTests();
     registerProxyCaller(callerToken);
     Object.assign(mockEnv, env, {
       ANTHROPIC_BASE_URL: `http://127.0.0.1:${upstreamPort}`,
@@ -108,6 +110,7 @@ describe('credential-proxy', () => {
       );
 
     proxyPort = await startProxy({ ANTHROPIC_API_KEY: 'sk-ant-real-key' });
+    mockEnv.AGENT_WEB_TOOLS = '1';
     const refused = await post(proxyPort);
     expect(refused.statusCode).toBe(403);
     expect(refused.body).toContain('web tools are off');

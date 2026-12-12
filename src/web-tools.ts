@@ -14,8 +14,15 @@
  */
 import { readEnvFile } from './env.js';
 
-/** Process environment first, then `.env`. Read on each call. */
+// The proxy and each container must use the same value until restart.
+let enabled: boolean | undefined;
+
+export function _resetWebToolsForTests(): void {
+  enabled = undefined;
+}
+
 export function webToolsEnabled(): boolean {
+  if (enabled !== undefined) return enabled;
   const value = (
     process.env.AGENT_WEB_TOOLS ||
     readEnvFile(['AGENT_WEB_TOOLS']).AGENT_WEB_TOOLS ||
@@ -23,7 +30,8 @@ export function webToolsEnabled(): boolean {
   )
     .trim()
     .toLowerCase();
-  return value === '1' || value === 'true' || value === 'on';
+  enabled = value === '1' || value === 'true' || value === 'on';
+  return enabled;
 }
 
 /**

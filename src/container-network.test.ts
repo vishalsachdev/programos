@@ -118,6 +118,8 @@ vi.mock('child_process', async () => {
   };
 });
 
+import { _resetWebToolsForTests, webToolsEnabled } from './web-tools.js';
+import { readEnvFile } from './env.js';
 import { spawn } from 'child_process';
 
 import { runContainerAgent } from './container-runner.js';
@@ -161,6 +163,7 @@ beforeEach(() => {
   state.wsl = false;
   proc = fakeProcess();
   _resetRestrictedNetworkForTests();
+  _resetWebToolsForTests();
   delete process.env.CONTAINER_NETWORK;
   delete process.env.AGENT_WEB_TOOLS;
   delete process.env.CREDENTIAL_PROXY_HOST;
@@ -195,6 +198,27 @@ describe('CONTAINER_NETWORK value', () => {
 });
 
 describe('docker run arguments', () => {
+  it.each([true, false])(
+    'keeps network and web tools aligned with proxy startup (open=%s)',
+    async (open) => {
+      const settings = (enabled: boolean) => ({
+        CONTAINER_NETWORK: enabled ? 'open' : 'restricted',
+        AGENT_WEB_TOOLS: enabled ? '1' : '0',
+      });
+      vi.mocked(readEnvFile).mockReturnValue(settings(open));
+      try {
+        expect(resolveProxyBindHost()).toBe(open ? '172.17.0.1' : '172.20.0.1');
+        expect(webToolsEnabled()).toBe(open);
+        vi.mocked(readEnvFile).mockReturnValue(settings(!open));
+        const args = await runArgs();
+        expect.soft(args.includes('--network')).toBe(!open);
+        expect.soft(args.includes('NANOCLAW_WEB_TOOLS=1')).toBe(open);
+      } finally {
+        vi.mocked(readEnvFile).mockReturnValue({});
+      }
+    },
+  );
+
   it('restricted (the default): joins the internal network and names its gateway', async () => {
     const args = await runArgs();
     const at = args.indexOf('--network');
@@ -254,6 +278,7 @@ describe('docker run arguments', () => {
     expect(await runArgs()).not.toContain('NANOCLAW_WEB_TOOLS=1');
     proc = fakeProcess();
     process.env.AGENT_WEB_TOOLS = '1';
+    _resetWebToolsForTests(); // simulate restart
     expect(await runArgs()).toContain('NANOCLAW_WEB_TOOLS=1');
   });
 });

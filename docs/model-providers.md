@@ -2,9 +2,11 @@
 
 Status: the code path is covered by tests against local fake servers. **No request in this repo has reached a real Foundry endpoint.** Do the checklist at the end before you rely on it.
 
+Microsoft's [Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude), [managed identity](https://learn.microsoft.com/en-us/entra/identity/managed-identities-azure-resources/overview), and [certificate credential](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials) guidance was rechecked on 2026-12-12. It documents Entra bearer tokens for this endpoint, scope `https://ai.azure.com/.default`, managed identity, and certificate-based client assertions. The linked pages remain the source for the current API shape.
+
 Nothing on this page states any institution's policy. Whether Foundry, a hosting option or a region is approved for a given kind of data is **not verified** here. Ask the office that approves it, and write down the answer and its date.
 
-Not covered: Entra ID or managed identity (API key only), and how to get an Azure subscription or a virtual machine at your institution. [`illinois/model-foundry.md`](./illinois/model-foundry.md) holds one university's open questions.
+The code supports an API key or Microsoft Entra ID. Both paths have local fake-server tests only. No request in this repo has reached a live Foundry endpoint or Entra tenant. [`illinois/model-foundry.md`](./illinois/model-foundry.md) holds one university's open questions.
 
 ## What this gives you
 
@@ -22,7 +24,7 @@ A backup is a second destination for your team's mail text. **Every provider in 
 Follow Microsoft's and Anthropic's current instructions for the steps on screen; they change, and this page does not repeat them. What you need at the end:
 
 1. A Foundry resource. Its name is `{resource}` in the endpoint `https://{resource}.services.ai.azure.com/anthropic/v1/messages`.
-2. An API key for that resource.
+2. An API key for that resource, or a managed identity on the Azure VM, or an Entra service principal with a certificate or secret.
 3. Three deployments:
 
 | Deployment for | Used by | Suggested name |
@@ -52,7 +54,7 @@ Each deployment has a hosting option. It decides what your unit can say about wh
 
 ## 2. Check the endpoint by hand
 
-Run this on the host, before any setting goes into the ProgramOS agent. It sends one short message.
+Get approval for a live test first. For API key authentication, run this on the host before configuring ProgramOS. It sends one short message. For Entra, skip the key check and follow the identity checks in section 6 after configuration.
 
 ```
 curl -sS "https://YOUR-RESOURCE.services.ai.azure.com/anthropic/v1/messages" \
@@ -74,6 +76,10 @@ All of these go in `.env` (part 1 of `config/instance.env.example`). The key is 
 | `ANTHROPIC_FOUNDRY_RESOURCE` | The resource name only. Or set the next line instead |
 | `ANTHROPIC_FOUNDRY_BASE_URL` | `https://{resource}.services.ai.azure.com/anthropic`. Wins over the resource name |
 | `ANTHROPIC_FOUNDRY_API_KEY` | The key. It stays on the host |
+| `FOUNDRY_AUTH_MODE` | `api-key` (default) or `entra` |
+| `FOUNDRY_MANAGED_IDENTITY` | `1` uses the Azure VM's managed identity. Set `FOUNDRY_ENTRA_CLIENT_ID` too for a user-assigned identity |
+| `FOUNDRY_ENTRA_TENANT_ID`, `FOUNDRY_ENTRA_CLIENT_ID` | The tenant and app IDs for an Entra service principal |
+| `FOUNDRY_ENTRA_CLIENT_SECRET` or `FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH` | One service-principal credential. Keep it on the host, readable by its service user only |
 | `FOUNDRY_KEY_HEADER` | `api-key` (default) or `x-api-key`. Used when the caller sent no key header, and by the sensor |
 | `FOUNDRY_AGENT_MODEL` | Deployment for the agent on a Foundry run. Replaces `NANOCLAW_AGENT_MODEL` for that run |
 | `FOUNDRY_GATE_MODEL` | Deployment for the gate reviewer on a Foundry run. Replaces `NANOCLAW_GATE_MODEL` for that run |
@@ -85,6 +91,10 @@ All of these go in `.env` (part 1 of `config/instance.env.example`). The key is 
 
 Set at least `FOUNDRY_OPUS_MODEL`, or set both `FOUNDRY_AGENT_MODEL` and `FOUNDRY_GATE_MODEL` to full deployment names. Otherwise the gate reviewer's `opus` alias is not pinned.
 
+Use HTTPS for Foundry. Entra requires it except for loopback tests. The host requests a fresh token when less than a minute remains and allows ten seconds for a token request, including its response body.
+
+Do not combine authentication methods. `api-key` rejects Entra settings. `entra` rejects a Foundry API key and rejects a secret plus certificate. For a certificate, give the setting a PEM file that contains its unencrypted RSA private key and matching registered certificate. Put the file outside the checkout, make it readable only by the service user, record the unit owner and a backup owner in `service-ownership.md`, and rotate it before its expiry.
+
 A provider in `MODEL_PROVIDERS` without its settings stops the host at startup with a message that names the missing setting. It is not skipped. Listing `anthropic` requires one of `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_AUTH_TOKEN`.
 
 ### The reply sensor
@@ -93,7 +103,7 @@ The sensor is a second call path. It calls the provider directly from the host, 
 
 - Provider: `SENSOR_PROVIDER` when set; otherwise the first provider in `MODEL_PROVIDERS`; otherwise `anthropic`. With `MODEL_PROVIDERS=foundry,anthropic` the sensor uses Foundry, even though the agent may fail over to Anthropic. An unknown first name is an error, not a fallback.
 - `anthropic`: `ANTHROPIC_BASE_URL` when set (its host, with a path prefix joined before `/v1/messages`, as the proxy does), else `api.anthropic.com`. The key is `ANTHROPIC_API_KEY`: a subscription token cannot call this API, so with only a token the sensor reports `no-api-key` and sends nothing.
-- `foundry`: `{Foundry base URL}/v1/messages` with the Foundry key; `SENSOR_MODEL` (process environment) is then a deployment name. Incomplete Foundry settings report `no-foundry-settings`.
+- `foundry`: `{Foundry base URL}/v1/messages` with the configured Foundry authentication. With Entra ID the sensor gets its host-only bearer token from the same cached provider as the agent. `SENSOR_MODEL` (process environment) is then a deployment name. Incomplete Foundry settings report `no-foundry-settings`.
 - When the settings for the chosen provider are missing, the sensor makes no request to any other host.
 - The host logs the provider and host once (never the key or path). An API error in the log names the provider.
 
@@ -101,7 +111,9 @@ To keep the sensor off a destination, set `SENSOR_PROVIDER` or keep `BEHAVIOUR_S
 
 ## 4. How the key stays out of the container
 
-Same rule as before: the container never holds a real credential. On a Foundry run the container gets `CLAUDE_CODE_USE_FOUNDRY=1`, the key `placeholder`, and a base URL that points at the host proxy. The proxy swaps in the real key and forwards to Foundry. Tests check that no real key is in the container's arguments.
+Same rule as before: the container never holds a real credential. On a Foundry run the container gets `CLAUDE_CODE_USE_FOUNDRY=1`, the key `placeholder`, and a base URL that points at the host proxy. The proxy swaps in the real API key or a host-only Entra bearer token and forwards to Foundry. Tests check that no real credential is in the container's arguments.
+
+The managed-identity metadata service is a host credential boundary. Run a Foundry managed-identity host with `CONTAINER_NETWORK=restricted`, and verify that a container cannot reach `169.254.169.254` before accepting mail. `open` allows container network traffic beyond the proxy and may expose metadata services depending on the host network. The host's metadata and Entra token requests reject HTTP redirects.
 
 The per-run proxy token travels in a header and also in the base URL path (`/_t/<token>/`). The reason: it is not verified that the SDK sends its custom header in Foundry mode, and the proxy rejects a request with no token. The token is removed before the request leaves the host, and it is redacted in logs.
 
@@ -121,14 +133,15 @@ The per-run proxy token travels in a header and also in the base URL path (`/_t/
 - **A session started on one provider and resumed on the other is untested.**
 - **The audit log has no per-turn provider field.** The switch is in the host log, the run log (`Provider:` line) and the alert only.
 - **Only the agent's traffic feeds the breaker.** The sensor does not, and does not switch.
-- **API key only.** Entra ID and managed identity are not implemented.
+- **Entra token failure counts toward failover.** The host returns a short error to the container, logs a token failure and includes `Entra token error` in the alert when switching providers, and never logs a credential. The sensor does not fail over, as before.
 
 ## 6. Verify live before relying on it
 
-Tests here use fake servers. Each line below needs a real key. Record the date and result of each.
+Tests here use fake servers. Use the approved credential for the selected method. Record the date and result of each.
 
 - [ ] One real turn straight on Foundry (`MODEL_PROVIDERS=foundry`): skills load, the IPC tool server works, the write guard blocks a protected path, the gate reviewer runs on its deployment.
-- [ ] The same turn through the proxy, with the key only on the host: the container's environment holds `placeholder`, and the request succeeds.
+- [ ] One real Entra run for the selected identity method. Confirm the agent and the reply sensor both work, then force a token request failure and confirm the failover alert names `Entra token error` without a secret.
+- [ ] The same turn through the proxy, with the credential only on the host: the container's environment holds `placeholder`, and the request succeeds.
 - [ ] Whether the SDK sends the custom header in Foundry mode. Look at the proxy: does a request arrive with `x-nanoclaw-proxy-token`, or only with the path token?
 - [ ] A session started on one provider and resumed on the other, in both directions.
 - [ ] A forced failover: put a wrong primary key in `.env`, send turns until the threshold, and confirm the next run uses the backup and the operator alert arrives.

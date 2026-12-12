@@ -49,7 +49,7 @@ As shipped, the agent reaches the model with a Claude subscription token or an A
 
 **What remains to build or check.**
 
-1. Entra ID authentication. The provider is API key only (`docs/model-providers.md`). A key is a long-lived secret that someone must hold and rotate; a token from a managed identity or a service principal is the usual institutional ask. Issue 58.
+1. Entra ID authentication is implemented against local fake identity and Foundry servers. The host can use a managed identity or a service principal with a certificate or secret, and it gives the container only a placeholder. The reply sensor uses the same host token method. A live tenant check remains in issue 24.
 2. The live checks in `docs/model-providers.md`, section 6 (issue 24).
 3. Whether anything the agent sends hits the Hosted-on-Azure limits above. With web tools off (the default), the proxy already refuses web search and fetch. The model list (`/v1/models`) is one of the paths the proxy forwards, and the Models API is listed as not supported. Issue 59.
 
@@ -118,7 +118,7 @@ Beside git, as a read-only source, SharePoint costs little: sync a library to a 
 
 | Credential or account | Personal-account path | Microsoft-first path |
 |---|---|---|
-| Model access | One person's Claude subscription or API key | A Foundry resource in the unit's Azure subscription; its key on the host (or, after the follow-up, a managed identity) |
+| Model access | One person's Claude subscription or API key | A Foundry resource in the unit's Azure subscription; an API key, managed identity or service principal credential held only by the host |
 | Mail in and out | Cloudflare account, domain, GitHub token, Resend key | One app registration, scoped to one shared mailbox; its secret or certificate on the host |
 | Operator alerts | A Telegram bot token | The email route; later a Workflows URL owned by a user account |
 | Host | Any machine | A virtual machine in the same Azure subscription |
@@ -132,7 +132,7 @@ Keep the engine and the git knowledge base. Move the model, the host and the mai
 
 | # | Step | Approvals needed (roles) |
 |---|---|---|
-| 0 | Before any approval: build the Graph sender (issue 67; issue 9 offered it as option a), the Graph intake (issue 57), and Entra ID auth for Foundry (issue 58), all against fake servers, as the Foundry provider was. Write the approval request from this page and [`../data-handling.md`](../data-handling.md). | None |
+| 0 | Before any approval: build the Graph sender (issue 67; issue 9 offered it as option a) and the Graph intake (issue 57), against fake servers. Entra ID auth for Foundry is implemented with local fakes in issue 58. Write the approval request from this page and [`../data-handling.md`](../data-handling.md). | None |
 | 1 | Get the data-class decision in writing: may staff mail go to Claude on Foundry (which hosting option and region scope), to Exchange Online and to a VM in Azure? | Privacy office; IT security or vendor-review office; unit head signs |
 | 2 | An Azure subscription for the unit, of an eligible type, with a Foundry resource (Hosted on Azure, US Data Zone if that is the approval) and a Linux VM that runs Docker (`docs/deployment.md`). | Institution's cloud services team; unit IT lead; budget owner |
 | 3 | Run the Foundry live checks (`docs/model-providers.md` section 6, issue 24) with `MODEL_PROVIDERS=foundry` and the reply sensor off. | None beyond step 2 |

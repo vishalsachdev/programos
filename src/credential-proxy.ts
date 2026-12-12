@@ -27,6 +27,7 @@ import {
   ModelProvider,
   recordProviderResult,
 } from './model-provider.js';
+import { foundryBearerToken } from './foundry-auth.js';
 import {
   checkProxyRequest,
   classifyProxyPath,
@@ -203,7 +204,7 @@ export function startCredentialProxy(
         }
         chunks.push(c);
       });
-      req.on('end', () => {
+      req.on('end', async () => {
         if (tooLarge) return;
         let body: Buffer = Buffer.concat(chunks);
         // Web tools off (AGENT_WEB_TOOLS): refuse a request that would make
@@ -265,12 +266,30 @@ export function startCredentialProxy(
         delete headers[PROXY_TOKEN_HEADER];
 
         if (provider === 'foundry' && foundry) {
-          // The real key goes in whichever key header the caller used. A
-          // bearer token from the container is never forwarded.
+          // Host-only Foundry credentials replace every container value.
           delete headers['authorization'];
           const sent = ['x-api-key', 'api-key'].filter((h) => headers[h]);
-          for (const h of sent.length ? sent : [foundry.keyHeader])
-            headers[h] = foundry.apiKey;
+          delete headers['x-api-key'];
+          delete headers['api-key'];
+          if (foundry.auth.mode === 'api-key') {
+            for (const h of sent.length ? sent : [foundry.keyHeader])
+              headers[h] = foundry.auth.apiKey;
+          } else {
+            const token = await foundryBearerToken(foundry.auth).catch(
+              () => null,
+            );
+            if (!token) {
+              recordProviderResult(provider, { credentialError: true });
+              logger.error(
+                { provider },
+                'Credential proxy could not get Foundry Entra token',
+              );
+              res.writeHead(502);
+              res.end('Bad Gateway');
+              return;
+            }
+            headers.authorization = `Bearer ${token}`;
+          }
         } else if (authMode === 'api-key') {
           // API key mode: inject x-api-key on every request
           delete headers['x-api-key'];

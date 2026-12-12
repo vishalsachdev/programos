@@ -7513,12 +7513,14 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  /** Test hook: set the pending-entry count. */
 diff --git a/src/behaviour-sensor-provider.test.ts b/src/behaviour-sensor-provider.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..333392dabe85ab7d34f607f70f9515fe1c7752f9
+index 0000000000000000000000000000000000000000..f7f91e2ab42f73e793b1daa8c4cfe00c21891217
 --- /dev/null
 +++ b/src/behaviour-sensor-provider.test.ts
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,349 @@
 +/** Reply sensor: the URL and key header for each SENSOR_PROVIDER. */
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
++import http from 'http';
++import type { AddressInfo } from 'net';
 +
 +// Hoisted: config.ts reads settings while it is imported.
 +const mockEnv = vi.hoisted(() => ({}) as Record<string, string>);
@@ -7534,7 +7536,9 @@ index 0000000000000000000000000000000000000000..333392dabe85ab7d34f607f70f9515fe
 +  evaluateBehaviourReply,
 +  resolveSensorTarget,
 +} from './behaviour-sensor.js';
++import { resetFoundryAuthForTests } from './foundry-auth.js';
 +
++const nativeFetch = globalThis.fetch;
 +const mockFetch = vi.fn();
 +vi.stubGlobal('fetch', mockFetch);
 +
@@ -7570,6 +7574,8 @@ index 0000000000000000000000000000000000000000..333392dabe85ab7d34f607f70f9515fe
 +
 +  afterEach(() => {
 +    process.env = { ...saved };
++    resetFoundryAuthForTests();
++    vi.stubGlobal('fetch', mockFetch);
 +  });
 +
 +  it('default: the Anthropic API with x-api-key', () => {
@@ -7668,6 +7674,69 @@ index 0000000000000000000000000000000000000000..333392dabe85ab7d34f607f70f9515fe
 +      'anthropic-version': '2023-06-01',
 +    });
 +    expect(JSON.stringify(init)).not.toContain('sk-ant-real-key');
++  });
++
++  it('the sensor uses the same host-only Entra token method as Foundry agent runs', async () => {
++    Object.assign(mockEnv, {
++      SENSOR_PROVIDER: 'foundry',
++      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++    });
++    mockFetch
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({
++            access_token: 'sensor-host-token',
++            expires_in: 3600,
++          }),
++          { status: 200 },
++        ),
++      )
++      .mockResolvedValueOnce(modelReply('PASS'));
++    await evaluateBehaviourReply(REPLY, stubReader, { refresh: false });
++    expect(mockFetch).toHaveBeenCalledTimes(2);
++    expect(mockFetch.mock.calls[1][1].headers).toMatchObject({
++      authorization: 'Bearer sensor-host-token',
++    });
++    expect(JSON.stringify(mockFetch.mock.calls[1][1])).not.toContain(
++      'placeholder',
++    );
++  });
++
++  it('sends a host-only bearer token to a local fake Foundry endpoint', async () => {
++    let authorization = '';
++    const server = http.createServer((req, res) => {
++      authorization = String(req.headers.authorization || '');
++      res.setHeader('content-type', 'application/json');
++      res.end(JSON.stringify({ content: [{ type: 'text', text: 'PASS' }] }));
++    });
++    await new Promise<void>((resolve) =>
++      server.listen(0, '127.0.0.1', resolve),
++    );
++    const port = (server.address() as AddressInfo).port;
++    vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) => {
++      if (String(input).startsWith('http://169.254.169.254/'))
++        return Promise.resolve(
++          new Response(
++            JSON.stringify({
++              access_token: 'local-sensor-token',
++              expires_in: 3600,
++            }),
++            { status: 200 },
++          ),
++        );
++      return nativeFetch(input, init);
++    });
++    Object.assign(mockEnv, {
++      SENSOR_PROVIDER: 'foundry',
++      ANTHROPIC_FOUNDRY_BASE_URL: `http://127.0.0.1:${port}/anthropic`,
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++    });
++    await evaluateBehaviourReply(REPLY, stubReader, { refresh: false });
++    await new Promise<void>((resolve) => server.close(() => resolve()));
++    expect(authorization).toBe('Bearer local-sensor-token');
 +  });
 +
 +  describe('follows the approved endpoint', () => {
@@ -7827,10 +7896,10 @@ index 8c94adaa4057574c1d7c01353f62f3c5246eb03a..b6326177d8b4b82e76abdf80e8ef4ad1
    });
  
 diff --git a/src/behaviour-sensor.ts b/src/behaviour-sensor.ts
-index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3d00740ac 100644
+index 9a18a264f903ae6593d5238a0a612223b4c7cce7..35de8de9d862a4b9e7abb07b3a210e2701f6e654 100644
 --- a/src/behaviour-sensor.ts
 +++ b/src/behaviour-sensor.ts
-@@ -29,9 +29,14 @@ import path from 'path';
+@@ -29,9 +29,15 @@ import path from 'path';
  import { TIMEZONE } from './config.js';
  import { stripInternalTags } from './delivery-gate.js';
  import { readEnvFile } from './env.js';
@@ -7839,6 +7908,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
 +  readFoundrySettings,
 +  readPrimaryProviderName,
 +} from './model-provider.js';
++import { foundryBearerToken, FoundryAuth } from './foundry-auth.js';
  import { logger } from './logger.js';
  import { getRepoReader } from './repo-reader.js';
 -import { getProgramRepoPath } from './program-repo.js';
@@ -7846,7 +7916,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
  import {
    appendToCheckout,
    readFromCheckout,
-@@ -66,11 +71,13 @@ export interface GroundTruthReader {
+@@ -66,11 +72,13 @@ export interface GroundTruthReader {
  }
  
  /**
@@ -7863,7 +7933,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
  }
  
  const PROMPT_TEMPLATE = `You are a skeptical fact-checker reviewing the outbound response an AI agent (Coordinator) just sent. Your only job is to detect failure modes. Do not rewrite, soften, or judge tone.
-@@ -184,6 +191,25 @@ export function shouldSkipSensor(replyText: string): boolean {
+@@ -184,6 +192,25 @@ export function shouldSkipSensor(replyText: string): boolean {
    return false;
  }
  
@@ -7889,7 +7959,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
  export function makeSensorId(time: string): string {
    const suffix = Math.random().toString(36).slice(2, 8);
    return `${time}-${suffix}`;
-@@ -206,7 +232,7 @@ function replacePlaceholder(
+@@ -206,7 +233,7 @@ function replacePlaceholder(
    // The audit file lives in the container-writable checkout: read and write
    // it as the checkout owner, never root (a planted link to a root-only file
    // would otherwise be read, rewritten, and pushed to GitHub).
@@ -7898,7 +7968,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
    const content = readFromCheckout(root, file);
    if (content === null) return;
    const idx = content.lastIndexOf(placeholder);
-@@ -1044,6 +1070,8 @@ export function gRuleTag(res: { phantom: string[] }): string | null {
+@@ -1044,6 +1071,8 @@ export function gRuleTag(res: { phantom: string[] }): string | null {
   * CRS 572). extractCourseCodes matches any letters+digits pair, so only
   * codes whose PREFIX the canon itself uses are judged — "CRS 999" flags,
   * prose like "top 100" never does. Skips silently when canon unreadable.
@@ -7907,7 +7977,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
   */
  export function checkCourseCodeRefs(
    replyText: string,
-@@ -1078,18 +1106,101 @@ export function courseCodeTag(res: { unknown: string[] }): string | null {
+@@ -1078,18 +1107,109 @@ export function courseCodeTag(res: { unknown: string[] }): string | null {
      : null;
  }
  
@@ -7916,7 +7986,8 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
 +  provider: 'anthropic' | 'foundry';
 +  url: string;
 +  keyHeader: string;
-+  apiKey: string;
++  apiKey?: string;
++  foundryAuth?: FoundryAuth;
 +}
 +
 +/**
@@ -7950,7 +8021,9 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
 +        provider,
 +        url: messagesUrl(foundry.baseUrl),
 +        keyHeader: foundry.keyHeader,
-+        apiKey: foundry.apiKey,
++        ...(foundry.auth.mode === 'api-key'
++          ? { apiKey: foundry.auth.apiKey }
++          : { foundryAuth: foundry.auth }),
 +      });
 +    } catch {
 +      return { error: 'no-foundry-settings' };
@@ -8003,16 +8076,21 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
    const timeoutId = setTimeout(() => controller.abort(), SENSOR_TIMEOUT_MS);
    try {
 -    const resp = await fetch('https://api.anthropic.com/v1/messages', {
++    const credentialHeaders: Record<string, string> = {};
++    if (target.foundryAuth?.mode === 'entra') {
++      credentialHeaders.authorization = `Bearer ${await foundryBearerToken(target.foundryAuth)}`;
++    } else if (target.apiKey)
++      credentialHeaders[target.keyHeader] = target.apiKey;
 +    const resp = await fetch(target.url, {
        method: 'POST',
        headers: {
          'content-type': 'application/json',
 -        'x-api-key': apiKey,
-+        [target.keyHeader]: target.apiKey,
++        ...credentialHeaders,
          'anthropic-version': '2023-06-01',
        },
        body: JSON.stringify({
-@@ -1101,7 +1212,9 @@ async function callSensorModel(
+@@ -1101,7 +1221,9 @@ async function callSensorModel(
      });
      if (!resp.ok) {
        const errText = await resp.text();
@@ -8023,7 +8101,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
      }
      const data = (await resp.json()) as AnthropicResponse;
      const text = data.content
-@@ -1333,17 +1446,17 @@ export async function evaluateBehaviourReply(
+@@ -1333,17 +1455,17 @@ export async function evaluateBehaviourReply(
      );
    }
  
@@ -8048,7 +8126,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..6cff6e46581c40d08bd6da2ec1ffcad3
      );
    }
  
-@@ -1388,11 +1501,15 @@ export async function evaluateBehaviourReply(
+@@ -1388,11 +1510,15 @@ export async function evaluateBehaviourReply(
        cappedRequestContext(options.requestContext),
      );
      try {
@@ -11642,10 +11720,10 @@ index 0000000000000000000000000000000000000000..e13f9154cbec25a1ebe899adfa01f2d5
 +});
 diff --git a/src/container-runner-provider.test.ts b/src/container-runner-provider.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..e0e265f3c9c25ccdc8d3d70709f9cb6fe6af89e3
+index 0000000000000000000000000000000000000000..1a2575c782a551531e44583c06b31c73ed129ab2
 --- /dev/null
 +++ b/src/container-runner-provider.test.ts
-@@ -0,0 +1,355 @@
+@@ -0,0 +1,369 @@
 +/**
 + * Container runner: what the container is given for each model provider.
 + * The invariant: no real credential in the container args, and the per-run
@@ -11906,6 +11984,20 @@ index 0000000000000000000000000000000000000000..e0e265f3c9c25ccdc8d3d70709f9cb6f
 +      expect.objectContaining({ provider: 'foundry' }),
 +      'Spawning container agent',
 +    );
++  });
++
++  it('Foundry Entra selected: the container still gets only a placeholder', async () => {
++    setEnv({
++      MODEL_PROVIDERS: 'foundry',
++      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++    });
++    const { env, args } = await runOnce();
++    expect(env.get('CLAUDE_CODE_USE_FOUNDRY')).toBe('1');
++    expect(env.get('ANTHROPIC_FOUNDRY_API_KEY')).toBe('placeholder');
++    expect([...env.values()].join(' ')).not.toContain('Bearer ');
++    expect(args.join(' ')).not.toContain('FOUNDRY_MANAGED_IDENTITY');
 +  });
 +
 +  it('Foundry selected: the base URL carries the path of a custom Foundry URL', async () => {
@@ -12725,10 +12817,10 @@ index 2dd01c1c3ea91c3850e160b469caacb7df0db5a5..6214a34c7b52c58c26efdda6b228c7d9
      return ['--add-host=host.docker.internal:host-gateway'];
 diff --git a/src/credential-proxy-providers.test.ts b/src/credential-proxy-providers.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..92a75551c352498ba9243cf11af55171e729be15
+index 0000000000000000000000000000000000000000..56b2494ae503ad7736cf3fb2ef666086db81222a
 --- /dev/null
 +++ b/src/credential-proxy-providers.test.ts
-@@ -0,0 +1,370 @@
+@@ -0,0 +1,429 @@
 +/**
 + * Credential proxy: routing by provider, the Foundry credential, the
 + * path-prefix token, and the base URL path prefix. Uses local fake upstreams.
@@ -12758,6 +12850,7 @@ index 0000000000000000000000000000000000000000..92a75551c352498ba9243cf11af55171
 +  selectProvider,
 +  setProviderChangeNotifier,
 +} from './model-provider.js';
++import { resetFoundryAuthForTests } from './foundry-auth.js';
 +
 +const anthropicToken = 'a'.repeat(64);
 +const foundryToken = 'f'.repeat(64);
@@ -12821,6 +12914,8 @@ index 0000000000000000000000000000000000000000..92a75551c352498ba9243cf11af55171
 +      },
 +      env,
 +    );
++    if (env.FOUNDRY_AUTH_MODE === 'entra')
++      delete mockEnv.ANTHROPIC_FOUNDRY_API_KEY;
 +    registerProxyCaller(anthropicToken);
 +    registerProxyCaller(foundryToken, 'foundry');
 +    proxy = await startCredentialProxy(0);
@@ -12849,6 +12944,8 @@ index 0000000000000000000000000000000000000000..92a75551c352498ba9243cf11af55171
 +    await new Promise<void>((r) => foundryUpstream.close(() => r()));
 +    for (const key of Object.keys(mockEnv)) delete mockEnv[key];
 +    resetModelProviderState();
++    resetFoundryAuthForTests();
++    vi.unstubAllGlobals();
 +  });
 +
 +  it('routes each token to its own upstream with its own credential', async () => {
@@ -12918,6 +13015,60 @@ index 0000000000000000000000000000000000000000..92a75551c352498ba9243cf11af55171
 +    });
 +    expect(foundrySeen[0].headers['authorization']).toBeUndefined();
 +    expect(foundrySeen[0].headers['api-key']).toBe(FOUNDRY_KEY);
++  });
++
++  it('Foundry Entra mode fetches a host token and never forwards the container placeholder', async () => {
++    const identityFetch = vi.fn().mockResolvedValue(
++      new Response(
++        JSON.stringify({
++          access_token: 'host-bearer-token',
++          expires_in: 3600,
++        }),
++        { status: 200 },
++      ),
++    );
++    vi.stubGlobal('fetch', identityFetch);
++    await start({
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++    });
++    await send(proxyPort, '/anthropic/v1/messages', {
++      'x-nanoclaw-proxy-token': foundryToken,
++      authorization: 'Bearer placeholder',
++      'api-key': 'placeholder',
++    });
++    expect(identityFetch).toHaveBeenCalledOnce();
++    expect(foundrySeen[0].headers.authorization).toBe(
++      'Bearer host-bearer-token',
++    );
++    expect(foundrySeen[0].headers['api-key']).toBeUndefined();
++    expect(JSON.stringify(foundrySeen)).not.toContain('placeholder');
++  });
++
++  it('an Entra token failure fails over and names the cause without a credential', async () => {
++    const identityFetch = vi
++      .fn()
++      .mockRejectedValue(new Error('identity unavailable'));
++    vi.stubGlobal('fetch', identityFetch);
++    await start({
++      MODEL_PROVIDERS: 'foundry,anthropic',
++      MODEL_FAILOVER_THRESHOLD: '1',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++    });
++    const notify = vi.fn();
++    setProviderChangeNotifier(notify);
++    expect(selectProvider()).toBe('foundry');
++    expect(
++      await send(proxyPort, '/anthropic/v1/messages', {
++        'x-nanoclaw-proxy-token': foundryToken,
++      }),
++    ).toBe(502);
++    expect(selectProvider()).toBe('anthropic');
++    expect(notify.mock.calls[0][0]).toContain('Entra token error');
++    expect(JSON.stringify(notify.mock.calls)).not.toContain(
++      'identity unavailable',
++    );
 +  });
 +
 +  it('accepts the token as a path prefix, strips it, and keeps it out of the logs', async () => {
@@ -13470,7 +13621,7 @@ index b46bbd8cfe1ca28bbe60456580a0a66fd4a00caa..8340001d46703ae977ee15e8ab4c30de
      proxyPort = await startProxy({ ANTHROPIC_API_KEY: 'sk-ant-real-key' });
  
 diff --git a/src/credential-proxy.ts b/src/credential-proxy.ts
-index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e7c471faa 100644
+index 5990016ef0c61fde23168aaba7b004d41574a259..67fbddf3a0c6bf82db74fc8456ac91f9a7f15d24 100644
 --- a/src/credential-proxy.ts
 +++ b/src/credential-proxy.ts
 @@ -9,6 +9,10 @@
@@ -13484,7 +13635,7 @@ index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e
   */
  import { createServer, Server } from 'http';
  import { request as httpsRequest } from 'https';
-@@ -17,35 +21,108 @@ import { timingSafeEqual } from 'crypto';
+@@ -17,35 +21,109 @@ import { timingSafeEqual } from 'crypto';
  
  import { readEnvFile } from './env.js';
  import { logger } from './logger.js';
@@ -13494,6 +13645,7 @@ index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e
 +  ModelProvider,
 +  recordProviderResult,
 +} from './model-provider.js';
++import { foundryBearerToken } from './foundry-auth.js';
 +import {
 +  checkProxyRequest,
 +  classifyProxyPath,
@@ -13601,7 +13753,7 @@ index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e
  }
  
  export function startCredentialProxy(
-@@ -69,17 +146,39 @@ export function startCredentialProxy(
+@@ -69,17 +147,39 @@ export function startCredentialProxy(
    const upstreamUrl = new URL(
      secrets.ANTHROPIC_BASE_URL || 'https://api.anthropic.com',
    );
@@ -13644,9 +13796,12 @@ index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e
  
        const rejectOversize = () => {
          res.writeHead(413);
-@@ -106,11 +205,56 @@ export function startCredentialProxy(
+@@ -104,13 +204,58 @@ export function startCredentialProxy(
+         }
+         chunks.push(c);
        });
-       req.on('end', () => {
+-      req.on('end', () => {
++      req.on('end', async () => {
          if (tooLarge) return;
 -        const body = Buffer.concat(chunks);
 +        let body: Buffer = Buffer.concat(chunks);
@@ -13703,23 +13858,41 @@ index 5990016ef0c61fde23168aaba7b004d41574a259..9791c374cb12fcc415d9aee527da8a7e
              'content-length': body.length,
            };
  
-@@ -120,7 +264,14 @@ export function startCredentialProxy(
+@@ -120,7 +265,32 @@ export function startCredentialProxy(
          delete headers['transfer-encoding'];
          delete headers[PROXY_TOKEN_HEADER];
  
 -        if (authMode === 'api-key') {
 +        if (provider === 'foundry' && foundry) {
-+          // The real key goes in whichever key header the caller used. A
-+          // bearer token from the container is never forwarded.
++          // Host-only Foundry credentials replace every container value.
 +          delete headers['authorization'];
 +          const sent = ['x-api-key', 'api-key'].filter((h) => headers[h]);
-+          for (const h of sent.length ? sent : [foundry.keyHeader])
-+            headers[h] = foundry.apiKey;
++          delete headers['x-api-key'];
++          delete headers['api-key'];
++          if (foundry.auth.mode === 'api-key') {
++            for (const h of sent.length ? sent : [foundry.keyHeader])
++              headers[h] = foundry.auth.apiKey;
++          } else {
++            const token = await foundryBearerToken(foundry.auth).catch(
++              () => null,
++            );
++            if (!token) {
++              recordProviderResult(provider, { credentialError: true });
++              logger.error(
++                { provider },
++                'Credential proxy could not get Foundry Entra token',
++              );
++              res.writeHead(502);
++              res.end('Bad Gateway');
++              return;
++            }
++            headers.authorization = `Bearer ${token}`;
++          }
 +        } else if (authMode === 'api-key') {
            // API key mode: inject x-api-key on every request
            delete headers['x-api-key'];
            headers['x-api-key'] = secrets.ANTHROPIC_API_KEY;
-@@ -139,21 +290,32 @@ export function startCredentialProxy(
+@@ -139,21 +309,32 @@ export function startCredentialProxy(
  
          const upstream = makeRequest(
            {
@@ -16639,6 +16812,443 @@ index 37356de7cbd7e2b428ad5b686463977961abe8da..86c1bcd1136000271394815d051cbbf7
  export interface ReportReader {
    refresh(opts?: { force?: boolean }): unknown;
    readFile(relPath: string): string | null;
+diff --git a/src/foundry-auth-certificate.test.ts b/src/foundry-auth-certificate.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..fb3808594a5e653113521384a7df588de242be3b
+--- /dev/null
++++ b/src/foundry-auth-certificate.test.ts
+@@ -0,0 +1,61 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++
++const sign = vi.fn(() => 'signature');
++vi.mock('fs', () => ({ readFileSync: vi.fn(() => 'certificate-and-key') }));
++vi.mock('crypto', () => ({
++  constants: { RSA_PKCS1_PSS_PADDING: 6, RSA_PSS_SALTLEN_DIGEST: -1 },
++  createHash: () => ({ update: () => ({ digest: () => 'thumbprint' }) }),
++  createSign: () => ({ update: vi.fn(), end: vi.fn(), sign }),
++  randomUUID: () => 'test-jti',
++  X509Certificate: class {
++    raw = Buffer.from('certificate');
++  },
++}));
++
++import {
++  foundryBearerToken,
++  resetFoundryAuthForTests,
++} from './foundry-auth.js';
++
++describe('Foundry Entra certificate authentication', () => {
++  afterEach(() => {
++    resetFoundryAuthForTests();
++    vi.unstubAllGlobals();
++    vi.clearAllMocks();
++  });
++
++  it('sends a short PS256 certificate assertion instead of a client secret', async () => {
++    const fetchMock = vi.fn().mockResolvedValue(
++      new Response(
++        JSON.stringify({
++          access_token: 'certificate-token',
++          expires_in: 3600,
++        }),
++        { status: 200 },
++      ),
++    );
++    vi.stubGlobal('fetch', fetchMock);
++    await expect(
++      foundryBearerToken({
++        mode: 'entra',
++        managedIdentity: false,
++        tenantId: 'tenant',
++        clientId: 'client',
++        clientCertificatePath: '/private/cert.pem',
++      }),
++    ).resolves.toBe('certificate-token');
++    const body = fetchMock.mock.calls[0][1].body as URLSearchParams;
++    const assertion = body.get('client_assertion')!;
++    expect(body.get('client_secret')).toBeNull();
++    expect(body.get('client_assertion_type')).toBe(
++      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
++    );
++    expect(
++      JSON.parse(Buffer.from(assertion.split('.')[0], 'base64url').toString()),
++    ).toMatchObject({ alg: 'PS256', 'x5t#S256': 'thumbprint' });
++    expect(sign).toHaveBeenCalledWith(
++      expect.objectContaining({ padding: 6 }),
++      'base64url',
++    );
++  });
++});
+diff --git a/src/foundry-auth.test.ts b/src/foundry-auth.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..de40ef6eb32362de344c4b2c920355192a237a2f
+--- /dev/null
++++ b/src/foundry-auth.test.ts
+@@ -0,0 +1,157 @@
++import { afterEach, describe, expect, it, vi } from 'vitest';
++
++import {
++  foundryBearerToken,
++  resetFoundryAuthForTests,
++} from './foundry-auth.js';
++
++describe('Foundry Entra authentication', () => {
++  afterEach(() => {
++    resetFoundryAuthForTests();
++    vi.unstubAllGlobals();
++    vi.useRealTimers();
++  });
++
++  it('gets and refreshes a managed-identity token on the host only', async () => {
++    vi.useFakeTimers();
++    vi.setSystemTime(new Date('2026-12-12T00:00:00Z'));
++    const fetchMock = vi
++      .fn()
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({ access_token: 'host-only-token', expires_in: 61 }),
++          { status: 200 },
++        ),
++      )
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({ access_token: 'refreshed-token', expires_in: 3600 }),
++          { status: 200 },
++        ),
++      );
++    vi.stubGlobal('fetch', fetchMock);
++    const auth = {
++      mode: 'entra' as const,
++      managedIdentity: true,
++    };
++    await expect(foundryBearerToken(auth)).resolves.toBe('host-only-token');
++    await expect(foundryBearerToken(auth)).resolves.toBe('host-only-token');
++    expect(fetchMock).toHaveBeenCalledTimes(1);
++    await vi.advanceTimersByTimeAsync(2_000);
++    await expect(foundryBearerToken(auth)).resolves.toBe('refreshed-token');
++    expect(fetchMock).toHaveBeenCalledTimes(2);
++    expect(String(fetchMock.mock.calls[0][0])).toContain(
++      'resource=https%3A%2F%2Fai.azure.com',
++    );
++    expect(fetchMock.mock.calls[0][1]).toMatchObject({ redirect: 'error' });
++  });
++
++  it('does not share cached tokens between different Entra credentials', async () => {
++    const fetchMock = vi
++      .fn()
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({ access_token: 'first', expires_in: 3600 }),
++          { status: 200 },
++        ),
++      )
++      .mockResolvedValueOnce(
++        new Response(
++          JSON.stringify({ access_token: 'second', expires_in: 3600 }),
++          { status: 200 },
++        ),
++      );
++    vi.stubGlobal('fetch', fetchMock);
++    await expect(
++      foundryBearerToken({
++        mode: 'entra',
++        managedIdentity: false,
++        tenantId: 'one',
++        clientId: 'client',
++        clientSecret: 'one-secret',
++      }),
++    ).resolves.toBe('first');
++    await expect(
++      foundryBearerToken({
++        mode: 'entra',
++        managedIdentity: false,
++        tenantId: 'two',
++        clientId: 'client',
++        clientSecret: 'two-secret',
++      }),
++    ).resolves.toBe('second');
++    expect(fetchMock).toHaveBeenCalledTimes(2);
++  });
++
++  it('uses client credentials with the Foundry scope', async () => {
++    const fetchMock = vi
++      .fn()
++      .mockResolvedValue(
++        new Response(
++          JSON.stringify({ access_token: 'service-token', expires_in: 3600 }),
++          { status: 200 },
++        ),
++      );
++    vi.stubGlobal('fetch', fetchMock);
++    await expect(
++      foundryBearerToken({
++        mode: 'entra',
++        managedIdentity: false,
++        tenantId: 'tenant-id',
++        clientId: 'client-id',
++        clientSecret: 'never-log-this',
++      }),
++    ).resolves.toBe('service-token');
++    const [url, init] = fetchMock.mock.calls[0];
++    expect(String(url)).toBe(
++      'https://login.microsoftonline.com/tenant-id/oauth2/v2.0/token',
++    );
++    expect((init.body as URLSearchParams).get('scope')).toBe(
++      'https://ai.azure.com/.default',
++    );
++  });
++
++  it('times out a stalled token body and allows a fresh attempt', async () => {
++    vi.useFakeTimers();
++    const get = vi
++      .fn()
++      .mockImplementationOnce((_url: URL, init: RequestInit) => ({
++        ok: true,
++        json: () =>
++          new Promise((_resolve, reject) =>
++            init.signal!.addEventListener('abort', () =>
++              reject(new Error('sensitive provider text')),
++            ),
++          ),
++      }))
++      .mockResolvedValueOnce(
++        Response.json({ access_token: 'next-token', expires_in: 3600 }),
++      );
++    vi.stubGlobal('fetch', get);
++    const auth = { mode: 'entra' as const, managedIdentity: true };
++    const result = foundryBearerToken(auth).catch(
++      (error: Error) => error.message,
++    );
++    await vi.advanceTimersByTimeAsync(10_001);
++    expect(get.mock.calls[0][1].signal.aborted).toBe(true);
++    expect(await result).toBe('Entra token request failed');
++    await expect(foundryBearerToken(auth)).resolves.toBe('next-token');
++  });
++
++  it.each(['', 'header\r\nvalue', 'two words'])(
++    'rejects malformed bearer values before forwarding (%s)',
++    async (token) => {
++      vi.stubGlobal(
++        'fetch',
++        vi
++          .fn()
++          .mockResolvedValueOnce(
++            Response.json({ access_token: token, expires_in: 3600 }),
++          ),
++      );
++      await expect(
++        foundryBearerToken({ mode: 'entra', managedIdentity: true }),
++      ).rejects.toThrow('Entra token request failed');
++    },
++  );
++});
+diff --git a/src/foundry-auth.ts b/src/foundry-auth.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70bda3d077
+--- /dev/null
++++ b/src/foundry-auth.ts
+@@ -0,0 +1,201 @@
++/**
++ * Host-side credentials for Claude on Microsoft Foundry.
++ *
++ * Containers receive the same placeholder in either Foundry authentication
++ * mode. This module runs only in the host process and caches Entra access
++ * tokens until shortly before their reported expiry.
++ */
++import { logger } from './logger.js';
++import {
++  constants,
++  createHash,
++  createSign,
++  randomUUID,
++  X509Certificate,
++} from 'crypto';
++import { readFileSync } from 'fs';
++
++export type FoundryAuth =
++  | { mode: 'api-key'; apiKey: string }
++  | {
++      mode: 'entra';
++      tenantId?: string;
++      clientId?: string;
++      clientSecret?: string;
++      clientCertificatePath?: string;
++      managedIdentity: boolean;
++    };
++
++interface CachedToken {
++  value: string;
++  expiresAt: number;
++}
++
++const cached = new Map<string, CachedToken>();
++const pending = new Map<string, Promise<string>>();
++
++const SCOPE = 'https://ai.azure.com/.default';
++const IMDS = 'http://169.254.169.254/metadata/identity/oauth2/token';
++const TOKEN_TIMEOUT_MS = 10_000;
++
++function cacheKey(auth: FoundryAuth): string {
++  return createHash('sha256').update(JSON.stringify(auth)).digest('hex');
++}
++
++async function tokenFetch(
++  url: URL | string,
++  init: RequestInit,
++  key: string,
++): Promise<string> {
++  const controller = new AbortController();
++  const timer = setTimeout(() => controller.abort(), TOKEN_TIMEOUT_MS);
++  try {
++    const response = await fetch(url, { ...init, signal: controller.signal });
++    // Keep the timeout active until the token body is read.
++    return await responseToken(response, key);
++  } finally {
++    clearTimeout(timer);
++  }
++}
++
++function tokenExpiry(body: Record<string, unknown>): number {
++  const now = Date.now();
++  const seconds = Number(body.expires_in);
++  if (Number.isFinite(seconds) && seconds > 0) return now + seconds * 1000;
++  const epoch = Number(body.expires_on);
++  if (Number.isFinite(epoch) && epoch > 0) return epoch * 1000;
++  // Microsoft documents an expiry field. Keep a conservative fallback so an
++  // incomplete local double cannot make one token live forever.
++  return now + 5 * 60 * 1000;
++}
++
++async function responseToken(response: Response, key: string): Promise<string> {
++  if (!response.ok)
++    throw new Error(`Entra token request failed (${response.status})`);
++  const body = (await response.json()) as Record<string, unknown>;
++  if (
++    typeof body.access_token !== 'string' ||
++    !/^[A-Za-z0-9._~+/-]+=*$/.test(body.access_token)
++  )
++    throw new Error('Entra token response has no access token');
++  cached.set(key, { value: body.access_token, expiresAt: tokenExpiry(body) });
++  return body.access_token;
++}
++
++async function managedIdentityToken(
++  auth: Extract<FoundryAuth, { mode: 'entra' }>,
++  key: string,
++): Promise<string> {
++  const url = new URL(IMDS);
++  url.searchParams.set('api-version', '2018-02-01');
++  url.searchParams.set('resource', 'https://ai.azure.com');
++  if (auth.clientId) url.searchParams.set('client_id', auth.clientId);
++  return tokenFetch(
++    url,
++    { headers: { Metadata: 'true' }, redirect: 'error' },
++    key,
++  );
++}
++
++async function clientCredentialToken(
++  auth: Extract<FoundryAuth, { mode: 'entra' }>,
++  key: string,
++): Promise<string> {
++  if (
++    !auth.tenantId ||
++    !auth.clientId ||
++    (!auth.clientSecret && !auth.clientCertificatePath)
++  )
++    throw new Error(
++      'Entra service principal needs FOUNDRY_ENTRA_TENANT_ID, FOUNDRY_ENTRA_CLIENT_ID and FOUNDRY_ENTRA_CLIENT_SECRET or FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
++    );
++  const body = new URLSearchParams({
++    client_id: auth.clientId,
++    grant_type: 'client_credentials',
++    scope: SCOPE,
++  });
++  if (auth.clientSecret) body.set('client_secret', auth.clientSecret);
++  else {
++    const pem = readFileSync(auth.clientCertificatePath!, 'utf8');
++    const now = Math.floor(Date.now() / 1000);
++    const certificate = new X509Certificate(pem);
++    const header = Buffer.from(
++      JSON.stringify({
++        alg: 'PS256',
++        typ: 'JWT',
++        'x5t#S256': createHash('sha256')
++          .update(certificate.raw)
++          .digest('base64url'),
++      }),
++    ).toString('base64url');
++    const payload = Buffer.from(
++      JSON.stringify({
++        aud: `https://login.microsoftonline.com/${auth.tenantId}/oauth2/v2.0/token`,
++        iss: auth.clientId,
++        sub: auth.clientId,
++        jti: randomUUID(),
++        nbf: now,
++        exp: now + 600,
++      }),
++    ).toString('base64url');
++    const signer = createSign('sha256');
++    signer.update(`${header}.${payload}`);
++    signer.end();
++    body.set(
++      'client_assertion',
++      `${header}.${payload}.${signer.sign(
++        {
++          key: pem,
++          padding: constants.RSA_PKCS1_PSS_PADDING,
++          saltLength: constants.RSA_PSS_SALTLEN_DIGEST,
++        },
++        'base64url',
++      )}`,
++    );
++    body.set(
++      'client_assertion_type',
++      'urn:ietf:params:oauth:client-assertion-type:jwt-bearer',
++    );
++  }
++  return tokenFetch(
++    `https://login.microsoftonline.com/${encodeURIComponent(auth.tenantId)}/oauth2/v2.0/token`,
++    {
++      method: 'POST',
++      headers: { 'content-type': 'application/x-www-form-urlencoded' },
++      body,
++      redirect: 'error',
++    },
++    key,
++  );
++}
++
++/** Get the host-only value for a Foundry Authorization: Bearer header. */
++export async function foundryBearerToken(auth: FoundryAuth): Promise<string> {
++  if (auth.mode === 'api-key') return auth.apiKey;
++  const key = cacheKey(auth);
++  const cachedToken = cached.get(key);
++  if (cachedToken && cachedToken.expiresAt - Date.now() > 60_000)
++    return cachedToken.value;
++  if (!pending.has(key)) {
++    pending.set(
++      key,
++      (auth.managedIdentity
++        ? managedIdentityToken(auth, key)
++        : clientCredentialToken(auth, key)
++      ).finally(() => {
++        pending.delete(key);
++      }),
++    );
++  }
++  // Discard upstream errors, which can contain credentials or response text.
++  return pending.get(key)!.catch(() => {
++    logger.warn('Foundry Entra token request failed');
++    throw new Error('Entra token request failed');
++  });
++}
++
++/** Tests only. */
++export function resetFoundryAuthForTests(): void {
++  cached.clear();
++  pending.clear();
++}
 diff --git a/src/gate-result-log.test.ts b/src/gate-result-log.test.ts
 index 058ff50a6135ffa71842a50726373d71c2294ab6..13ef7e2b59305f7bcdb53d235d321c450682f264 100644
 --- a/src/gate-result-log.test.ts
@@ -21074,10 +21684,10 @@ index 0000000000000000000000000000000000000000..a435bda15e6d2a2a0e5abd53a59abfdd
 +export const ADMIN_AUTHOR_EMAILS_IS_SET = raw('ADMIN_AUTHOR_EMAILS') !== '';
 diff --git a/src/model-provider.test.ts b/src/model-provider.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..471ccce41e130a0b7d37c9f21e75e94e9ae597d5
+index 0000000000000000000000000000000000000000..44ffaec43b5b51d8e06b4db61048deb82f5904da
 --- /dev/null
 +++ b/src/model-provider.test.ts
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,462 @@
 +import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 +
 +const mockEnv: Record<string, string> = {};
@@ -21168,6 +21778,94 @@ index 0000000000000000000000000000000000000000..471ccce41e130a0b7d37c9f21e75e94e
 +      'https://unit-resource.services.ai.azure.com/anthropic',
 +    );
 +    expect(foundry!.keyHeader).toBe('api-key');
++  });
++
++  it('accepts Entra managed identity without a Foundry API key', () => {
++    setEnv({
++      MODEL_PROVIDERS: 'foundry',
++      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++      FOUNDRY_ENTRA_CLIENT_ID: 'user-assigned-client-id',
++    });
++    expect(loadModelProviderConfig().foundry!.auth).toMatchObject({
++      mode: 'entra',
++      managedIdentity: true,
++      clientId: 'user-assigned-client-id',
++    });
++  });
++
++  it.each([
++    [
++      'api key mode plus Entra identity',
++      {
++        MODEL_PROVIDERS: 'foundry',
++        ...FOUNDRY_ENV,
++        FOUNDRY_MANAGED_IDENTITY: '1',
++      },
++      /cannot be combined/,
++    ],
++    [
++      'Entra mode plus API key',
++      {
++        MODEL_PROVIDERS: 'foundry',
++        ...FOUNDRY_ENV,
++        FOUNDRY_AUTH_MODE: 'entra',
++        FOUNDRY_MANAGED_IDENTITY: '1',
++      },
++      /cannot be combined/,
++    ],
++    [
++      'Entra secret and certificate',
++      {
++        MODEL_PROVIDERS: 'foundry',
++        ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++        FOUNDRY_AUTH_MODE: 'entra',
++        FOUNDRY_ENTRA_TENANT_ID: 'tenant',
++        FOUNDRY_ENTRA_CLIENT_ID: 'client',
++        FOUNDRY_ENTRA_CLIENT_SECRET: 'secret',
++        FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH: '/private/cert.pem',
++      },
++      /Choose one/,
++    ],
++  ])(
++    'rejects conflicting Foundry authentication inputs: %s',
++    (_name, env, expected) => {
++      setEnv(env);
++      expect(() => loadModelProviderConfig()).toThrow(expected);
++    },
++  );
++
++  it('retains the existing API key configuration for local network gateways', () => {
++    setEnv({
++      ...BOTH,
++      ANTHROPIC_FOUNDRY_BASE_URL: 'http://gateway.example.edu/anthropic',
++    });
++    expect(loadModelProviderConfig().foundry!.auth.mode).toBe('api-key');
++  });
++
++  it('rejects an invalid managed identity switch instead of silently selecting a service principal', () => {
++    setEnv({
++      MODEL_PROVIDERS: 'foundry',
++      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: 'treu',
++      FOUNDRY_ENTRA_TENANT_ID: 'tenant',
++      FOUNDRY_ENTRA_CLIENT_ID: 'client',
++      FOUNDRY_ENTRA_CLIENT_SECRET: 'test',
++    });
++    expect(() => loadModelProviderConfig()).toThrow(/FOUNDRY_MANAGED_IDENTITY/);
++  });
++
++  it('requires HTTPS for a non-local Foundry base URL with Entra', () => {
++    setEnv({
++      MODEL_PROVIDERS: 'foundry',
++      ANTHROPIC_FOUNDRY_RESOURCE: 'unit-resource',
++      FOUNDRY_AUTH_MODE: 'entra',
++      FOUNDRY_MANAGED_IDENTITY: '1',
++      ANTHROPIC_FOUNDRY_BASE_URL: 'http://foundry.example.edu/anthropic',
++    });
++    expect(() => loadModelProviderConfig()).toThrow(/must use https/);
 +  });
 +
 +  it('prefers an explicit Foundry base URL and reads the optional settings', () => {
@@ -21454,10 +22152,10 @@ index 0000000000000000000000000000000000000000..471ccce41e130a0b7d37c9f21e75e94e
 +});
 diff --git a/src/model-provider.ts b/src/model-provider.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d2cdbfd55
+index 0000000000000000000000000000000000000000..c1d4124f9945aef5c0da9ba39bccc6dbd29c647d
 --- /dev/null
 +++ b/src/model-provider.ts
-@@ -0,0 +1,351 @@
+@@ -0,0 +1,431 @@
 +/**
 + * Model providers for the agent, in a configured order, with a circuit
 + * breaker per provider.
@@ -21470,6 +22168,7 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 + * Breaker state is in memory only: a restart forgets it.
 + */
 +import { readEnvFile } from './env.js';
++import type { FoundryAuth } from './foundry-auth.js';
 +import { logger } from './logger.js';
 +
 +export type ModelProvider = 'anthropic' | 'foundry';
@@ -21483,7 +22182,9 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 +export interface FoundrySettings {
 +  /** Real base URL, e.g. https://name.services.ai.azure.com/anthropic */
 +  baseUrl: URL;
-+  apiKey: string;
++  auth: FoundryAuth;
++  /** Kept for callers that only use the API-key mode. */
++  apiKey?: string;
 +  /** Header that carries the key when the caller sent no key header. */
 +  keyHeader: string;
 +  /** Deployment names. Each is optional. */
@@ -21505,6 +22206,12 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 +  'ANTHROPIC_FOUNDRY_RESOURCE',
 +  'ANTHROPIC_FOUNDRY_BASE_URL',
 +  'ANTHROPIC_FOUNDRY_API_KEY',
++  'FOUNDRY_AUTH_MODE',
++  'FOUNDRY_ENTRA_TENANT_ID',
++  'FOUNDRY_ENTRA_CLIENT_ID',
++  'FOUNDRY_ENTRA_CLIENT_SECRET',
++  'FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
++  'FOUNDRY_MANAGED_IDENTITY',
 +  'FOUNDRY_KEY_HEADER',
 +  'FOUNDRY_AGENT_MODEL',
 +  'FOUNDRY_GATE_MODEL',
@@ -21520,22 +22227,89 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 +    throw new Error(
 +      'Foundry needs ANTHROPIC_FOUNDRY_RESOURCE or ANTHROPIC_FOUNDRY_BASE_URL in .env',
 +    );
-+  if (!env.ANTHROPIC_FOUNDRY_API_KEY)
-+    throw new Error('Foundry needs ANTHROPIC_FOUNDRY_API_KEY in .env');
++  const authMode = (env.FOUNDRY_AUTH_MODE || 'api-key').toLowerCase();
++  if (authMode !== 'api-key' && authMode !== 'entra')
++    throw new Error('FOUNDRY_AUTH_MODE must be api-key or entra');
++  let auth: FoundrySettings['auth'];
++  if (authMode === 'api-key') {
++    if (
++      env.FOUNDRY_ENTRA_TENANT_ID ||
++      env.FOUNDRY_ENTRA_CLIENT_ID ||
++      env.FOUNDRY_ENTRA_CLIENT_SECRET ||
++      env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH ||
++      env.FOUNDRY_MANAGED_IDENTITY
++    )
++      throw new Error(
++        'FOUNDRY_AUTH_MODE=api-key cannot be combined with Entra settings',
++      );
++    if (!env.ANTHROPIC_FOUNDRY_API_KEY)
++      throw new Error(
++        'Foundry API-key authentication needs ANTHROPIC_FOUNDRY_API_KEY in .env',
++      );
++    auth = { mode: 'api-key', apiKey: env.ANTHROPIC_FOUNDRY_API_KEY };
++  } else {
++    const identityFlag = (env.FOUNDRY_MANAGED_IDENTITY || '').toLowerCase();
++    const managedIdentity = ['1', 'true', 'on'].includes(identityFlag);
++    if (!managedIdentity && !['', '0', 'false', 'off'].includes(identityFlag))
++      throw new Error('FOUNDRY_MANAGED_IDENTITY must be 1 or 0');
++    if (env.ANTHROPIC_FOUNDRY_API_KEY)
++      throw new Error(
++        'FOUNDRY_AUTH_MODE=entra cannot be combined with ANTHROPIC_FOUNDRY_API_KEY',
++      );
++    if (
++      env.FOUNDRY_ENTRA_CLIENT_SECRET &&
++      env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH
++    )
++      throw new Error(
++        'Choose one of FOUNDRY_ENTRA_CLIENT_SECRET or FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
++      );
++    if (
++      managedIdentity &&
++      (env.FOUNDRY_ENTRA_TENANT_ID ||
++        env.FOUNDRY_ENTRA_CLIENT_SECRET ||
++        env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH)
++    )
++      throw new Error(
++        'FOUNDRY_MANAGED_IDENTITY cannot be combined with service-principal credentials',
++      );
++    if (
++      !managedIdentity &&
++      (!env.FOUNDRY_ENTRA_TENANT_ID ||
++        !env.FOUNDRY_ENTRA_CLIENT_ID ||
++        (!env.FOUNDRY_ENTRA_CLIENT_SECRET &&
++          !env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH))
++    )
++      throw new Error(
++        'Foundry Entra authentication needs FOUNDRY_MANAGED_IDENTITY=1, or FOUNDRY_ENTRA_TENANT_ID, FOUNDRY_ENTRA_CLIENT_ID and FOUNDRY_ENTRA_CLIENT_SECRET or FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
++      );
++    auth = {
++      mode: 'entra',
++      tenantId: env.FOUNDRY_ENTRA_TENANT_ID,
++      clientId: env.FOUNDRY_ENTRA_CLIENT_ID,
++      clientSecret: env.FOUNDRY_ENTRA_CLIENT_SECRET,
++      clientCertificatePath: env.FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH,
++      managedIdentity,
++    };
++  }
 +  if (!rawBase && !/^[a-z0-9][a-z0-9-]*$/i.test(resource))
 +    throw new Error(
 +      'ANTHROPIC_FOUNDRY_RESOURCE must be the resource name only (letters, digits, hyphens)',
 +    );
-+  let baseUrl: URL;
-+  try {
-+    baseUrl = new URL(
-+      rawBase || `https://${resource}.services.ai.azure.com/anthropic`,
-+    );
-+  } catch {
++  const address =
++    rawBase || `https://${resource}.services.ai.azure.com/anthropic`;
++  if (!URL.canParse(address))
 +    throw new Error('ANTHROPIC_FOUNDRY_BASE_URL is not a valid URL');
-+  }
++  const baseUrl = new URL(address);
 +  if (baseUrl.protocol !== 'https:' && baseUrl.protocol !== 'http:')
 +    throw new Error('ANTHROPIC_FOUNDRY_BASE_URL must be an http(s) URL');
++  if (
++    auth.mode === 'entra' &&
++    baseUrl.protocol === 'http:' &&
++    !['127.0.0.1', '[::1]', 'localhost'].includes(baseUrl.hostname)
++  )
++    throw new Error(
++      'ANTHROPIC_FOUNDRY_BASE_URL must use https outside a local test server',
++    );
 +  const keyHeader = (
 +    env.FOUNDRY_KEY_HEADER || DEFAULT_FOUNDRY_KEY_HEADER
 +  ).toLowerCase();
@@ -21543,7 +22317,8 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 +    throw new Error('FOUNDRY_KEY_HEADER must be api-key or x-api-key');
 +  return {
 +    baseUrl,
-+    apiKey: env.ANTHROPIC_FOUNDRY_API_KEY,
++    auth,
++    apiKey: auth.mode === 'api-key' ? auth.apiKey : undefined,
 +    keyHeader,
 +    agentModel: env.FOUNDRY_AGENT_MODEL,
 +    gateModel: env.FOUNDRY_GATE_MODEL,
@@ -21718,6 +22493,8 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 +  status?: number;
 +  /** True when the upstream could not be reached. */
 +  networkError?: boolean;
++  /** The host could not obtain an Entra token. Never includes token content. */
++  credentialError?: boolean;
 +}
 +
 +/**
@@ -21725,6 +22502,7 @@ index 0000000000000000000000000000000000000000..f444c7f697e6b4d57d0fd6dc1f18141d
 + * does not count. Never includes request or response content.
 + */
 +export function failureReason(result: UpstreamResult): string | null {
++  if (result.credentialError) return 'Entra token error';
 +  if (result.networkError) return 'network error';
 +  const s = result.status;
 +  if (s === 401 || s === 403) return `auth error (${s})`;

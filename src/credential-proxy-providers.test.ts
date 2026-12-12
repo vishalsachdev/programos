@@ -27,6 +27,7 @@ import {
   selectProvider,
   setProviderChangeNotifier,
 } from './model-provider.js';
+import { resetFoundryAuthForTests } from './foundry-auth.js';
 
 const anthropicToken = 'a'.repeat(64);
 const foundryToken = 'f'.repeat(64);
@@ -90,6 +91,8 @@ describe('credential-proxy providers', () => {
       },
       env,
     );
+    if (env.FOUNDRY_AUTH_MODE === 'entra')
+      delete mockEnv.ANTHROPIC_FOUNDRY_API_KEY;
     registerProxyCaller(anthropicToken);
     registerProxyCaller(foundryToken, 'foundry');
     proxy = await startCredentialProxy(0);
@@ -118,6 +121,8 @@ describe('credential-proxy providers', () => {
     await new Promise<void>((r) => foundryUpstream.close(() => r()));
     for (const key of Object.keys(mockEnv)) delete mockEnv[key];
     resetModelProviderState();
+    resetFoundryAuthForTests();
+    vi.unstubAllGlobals();
   });
 
   it('routes each token to its own upstream with its own credential', async () => {
@@ -187,6 +192,60 @@ describe('credential-proxy providers', () => {
     });
     expect(foundrySeen[0].headers['authorization']).toBeUndefined();
     expect(foundrySeen[0].headers['api-key']).toBe(FOUNDRY_KEY);
+  });
+
+  it('Foundry Entra mode fetches a host token and never forwards the container placeholder', async () => {
+    const identityFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          access_token: 'host-bearer-token',
+          expires_in: 3600,
+        }),
+        { status: 200 },
+      ),
+    );
+    vi.stubGlobal('fetch', identityFetch);
+    await start({
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+    });
+    await send(proxyPort, '/anthropic/v1/messages', {
+      'x-nanoclaw-proxy-token': foundryToken,
+      authorization: 'Bearer placeholder',
+      'api-key': 'placeholder',
+    });
+    expect(identityFetch).toHaveBeenCalledOnce();
+    expect(foundrySeen[0].headers.authorization).toBe(
+      'Bearer host-bearer-token',
+    );
+    expect(foundrySeen[0].headers['api-key']).toBeUndefined();
+    expect(JSON.stringify(foundrySeen)).not.toContain('placeholder');
+  });
+
+  it('an Entra token failure fails over and names the cause without a credential', async () => {
+    const identityFetch = vi
+      .fn()
+      .mockRejectedValue(new Error('identity unavailable'));
+    vi.stubGlobal('fetch', identityFetch);
+    await start({
+      MODEL_PROVIDERS: 'foundry,anthropic',
+      MODEL_FAILOVER_THRESHOLD: '1',
+      FOUNDRY_AUTH_MODE: 'entra',
+      FOUNDRY_MANAGED_IDENTITY: '1',
+    });
+    const notify = vi.fn();
+    setProviderChangeNotifier(notify);
+    expect(selectProvider()).toBe('foundry');
+    expect(
+      await send(proxyPort, '/anthropic/v1/messages', {
+        'x-nanoclaw-proxy-token': foundryToken,
+      }),
+    ).toBe(502);
+    expect(selectProvider()).toBe('anthropic');
+    expect(notify.mock.calls[0][0]).toContain('Entra token error');
+    expect(JSON.stringify(notify.mock.calls)).not.toContain(
+      'identity unavailable',
+    );
   });
 
   it('accepts the token as a path prefix, strips it, and keeps it out of the logs', async () => {

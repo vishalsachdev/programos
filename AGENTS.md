@@ -276,8 +276,10 @@ the person. The pilot is not done until every line is ticked or has a written re
   - a written sign-off on data handling from the offices that approve it. Take
     them `docs/data-handling.md`.
 - **What it does NOT give you:** no new feature. This repo holds no institution's
-  policy and no approval. It supports an API key for Foundry only (no Entra ID or
-  managed identity). One instance serves one program.
+  policy and no approval. Foundry can use an API key or Microsoft Entra ID on the
+  host, with a managed identity on an Azure VM or a service principal using a
+  certificate or secret. Both Entra paths have local fake-server tests only.
+  One instance serves one program.
 - **Steps that apply:** the pilot's steps, with the approved values. Do the live
   checks in `docs/model-providers.md`, section 6, before the person relies on Foundry.
 - **Not verified:** no request from this repo has reached a real Foundry
@@ -321,13 +323,15 @@ matching choice in part 5.
    from the user and write down its source and date.
    **There are two model call paths.** The agent goes through the host proxy and
    follows `MODEL_PROVIDERS` and `ANTHROPIC_BASE_URL`. The reply sensor
-   (`src/behaviour-sensor.ts`) calls a model API directly from the host, with
-   its own API key, but it goes to the same place as the agent's first choice:
+   (`src/behaviour-sensor.ts`) calls a model API directly from the host, using
+   its own Anthropic API key or the same Foundry authentication method as the
+   agent. It goes to the same place as the agent's first choice:
    the first provider in `MODEL_PROVIDERS` (or `anthropic`), and on `anthropic`
    the host in `ANTHROPIC_BASE_URL` when that is set. `SENSOR_PROVIDER`
-   overrides the provider. It does not fail over, and it needs an API key (a
-   subscription token cannot call it); with no usable key it does nothing. The
-   host logs the provider and host it sends to. Still keep
+   overrides the provider. It does not fail over. Anthropic needs an API key
+   because a subscription token cannot call its Messages API. Foundry accepts
+   its configured API key or host-only Entra token. With no usable credential it
+   does nothing. The host logs the provider and host it sends to. Still keep
    `BEHAVIOUR_SENSOR_DISABLED=1` unless the user confirms that destination is
    approved. Not tested against a live endpoint. By default the sensor checks
    chat replies only; `SENSOR_EMAIL_REPLIES=1` makes it check email replies
@@ -373,15 +377,22 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 - *Code default:* Anthropic only.
 - *First pilot:* one provider, the one your institution allows. No backup yet: a
   backup is a second place your team's mail goes, and the failover has run only
-  against fake servers.
-- *Cost to the person:* an account with the provider and a key; usage is billed
+  against fake servers. For Foundry on an Azure VM, use a managed identity when
+  the institution approves it. A service principal with a certificate is the
+  next choice. An API key is for the case where the unit specifically approves
+  holding and rotating that key. All three need the live checks.
+- *Cost to the person:* an account and an approved way to sign in. A managed
+  identity lets the Azure VM sign in automatically. A service principal is an
+  application identity that uses a certificate or secret here. Usage is billed
   by the provider (check Anthropic's or Microsoft's current pricing;
   [`docs/costs.md`](./docs/costs.md) lists the pricing pages with the date they
   were read). For Foundry, an Azure subscription and three deployments.
 - *Settings:* `ANTHROPIC_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN` (one of the two),
   `ANTHROPIC_BASE_URL`, `MODEL_PROVIDERS` (`anthropic`, `foundry`,
   `anthropic,foundry`, `foundry,anthropic`), `ANTHROPIC_FOUNDRY_RESOURCE` or
-  `ANTHROPIC_FOUNDRY_BASE_URL`, `ANTHROPIC_FOUNDRY_API_KEY`, `FOUNDRY_KEY_HEADER`,
+  `ANTHROPIC_FOUNDRY_BASE_URL`, `ANTHROPIC_FOUNDRY_API_KEY`, `FOUNDRY_AUTH_MODE`,
+  `FOUNDRY_MANAGED_IDENTITY`, `FOUNDRY_ENTRA_TENANT_ID`, `FOUNDRY_ENTRA_CLIENT_ID`,
+  `FOUNDRY_ENTRA_CLIENT_SECRET` or `FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH`, `FOUNDRY_KEY_HEADER`,
   `FOUNDRY_AGENT_MODEL`, `FOUNDRY_GATE_MODEL`, `FOUNDRY_OPUS_MODEL`,
   `FOUNDRY_SONNET_MODEL`, `FOUNDRY_HAIKU_MODEL`, `MODEL_FAILOVER_THRESHOLD`,
   `MODEL_FAILOVER_COOLDOWN_MS` (all .env). Which model and how much reasoning:
@@ -396,7 +407,7 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 - *Options:* off; on, following the agent's first provider (the public
   Anthropic API, the endpoint in `ANTHROPIC_BASE_URL`, or Foundry); on with a
   provider chosen on its own.
-- *Code default:* on, when a key and the ground-truth file exist. It checks chat
+- *Code default:* on, when a usable credential and the ground-truth file exist. It checks chat
   replies (Telegram and web chat), not email replies (`docs/data-handling.md`).
 - *Email replies:* a second switch, `SENSOR_EMAIL_REPLIES`, off by default. With
   it off, no email reply is checked, and email is where most replies go. With
@@ -414,7 +425,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   (`1` to check email replies; .env or process; unset is off), `SENSOR_PROVIDER`
   (`anthropic` or `foundry`; .env or process; unset follows the first entry of
   `MODEL_PROVIDERS`), `SENSOR_MODEL` (process). It also reads
-  `ANTHROPIC_BASE_URL` and `MODEL_PROVIDERS` (.env).
+  `ANTHROPIC_BASE_URL`, `MODEL_PROVIDERS` and the selected Foundry
+  authentication settings (.env).
 - *Detail:* policy question 1; part 8; `docs/data-handling.md`.
 
 **3. Channels: email, Telegram, web chat**
@@ -724,6 +736,10 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     unless `WEBHOOK_HOST=127.0.0.1` is set, and the host logs a warning at each
     start while it is not. Set it (choice 8).
   - Whatever the agent puts in a model request goes to the model provider.
+  - **An Azure VM's managed-identity metadata service is a host credential
+    boundary.** With `CONTAINER_NETWORK=open`, a container may reach it on some
+    host networks. Use `restricted` and check the container cannot reach
+    `169.254.169.254` before accepting mail.
 - *Settings:* `CONTAINER_NETWORK`, `AGENT_WEB_TOOLS` (process, else .env; both
   are read at start, so even new containers keep the previous settings until the host restarts); `CONTAINER_NETWORK_NAME`
   (process; the Docker network's name, default `nanoclaw-agents`; change it only

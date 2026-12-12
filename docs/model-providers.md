@@ -117,6 +117,36 @@ When `MODEL_PROVIDERS` includes Foundry, even as a backup, the host refuses to s
 
 The per-run proxy token travels in a header and also in the base URL path (`/_t/<token>/`). The reason: it is not verified that the SDK sends its custom header in Foundry mode, and the proxy rejects a request with no token. The token is removed before the request leaves the host, and it is redacted in logs.
 
+### Hosted on Azure compatibility
+
+On 2026-12-12 we ran the pinned agent runner (Agent SDK 0.3.281), including its knowledge-base reviewer, through the ProgramOS credential proxy against a local stand-in. We ran with web tools off and again with them enabled. For these local processes we redirected the compiled runner's fixed workspace and temporary paths to a private test directory. **The Docker run remains unverified.** No request reached a live tenant, model or website. The results show what the client requested, not which requests a deployment will accept.
+
+We compared the incoming requests at the proxy with [Microsoft's Claude API guidance](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude) and [Anthropic's Foundry limits](https://platform.claude.com/docs/en/build-with-claude/claude-in-microsoft-foundry) on that date.
+
+| Observation | Effect on a deployment hosted on Azure |
+|---|---|
+| Both runs made four requests, all `POST /anthropic/v1/messages?beta=true`. The reviewer made one of the four. | The Messages API is supported. No request used the unsupported Models, Batches or Managed Agents APIs. A client that separately requests the model list through the proxy will not get a supported Foundry model list. |
+| The tool definitions had names and no explicit API `type`. The main requests listed Agent, Bash, DeferredToolPlaceholder, Edit, Glob, Grep, ListAgents, Read, ReportFindings, ScheduleWakeup, Skill, ToolSearch, Workflow and Write. The reviewer listed Glob, Grep and Read. | Local tools named Bash and Skill do not by themselves invoke server-side code execution or Agent Skills. No Files API request or server tool type was seen. Code execution, API Agent Skills, programmatic tool calling and the Files API would return HTTP 400 on this hosting option. |
+| With `AGENT_WEB_TOOLS=1`, after ToolSearch looked up the tools, the main request also listed WebFetch and WebSearch. The probe did not execute them. | The switch makes the tools available. WebFetch needs an open container network to fetch pages. For provider-side calls Azure hosting supports only `web_search_20250305` and `web_fetch_20250910`. Later versions return HTTP 400. The proxy does not downgrade them. Keep web tools off for a first pilot. |
+
+The following `anthropic-beta` values appeared in both runs. Neither provider page lists these header labels themselves as unsupported. A label alone does not establish that a feature was used or that a deployment accepts that beta.
+
+- Main and reviewer shared `claude-code-20250219`, `interleaved-thinking-2025-05-14`, `context-management-2025-06-27`, `web-search-2025-03-05`, `prompt-caching-scope-2026-01-05`, `mid-conversation-system-2026-04-07`, `mid-conversation-tool-changes-2026-07-01` and `effort-2025-11-24`. The web-search header appeared even with web tools disabled.
+- Only the main requests added `per-turn-control-2026-07-01`, `advanced-tool-use-2025-11-20` and `fallback-credit-2026-06-01`. Foundry does not support the server-side `fallbacks` parameter. The credit label alone is no evidence of that parameter.
+
+#### Repeat in Docker before relying on this result
+
+Use a clean checkout with no credentials. The test image builds the locked runner and proxy without the production browser or entrypoint. Each test run uses loopback only. It prints request metadata and discards prompts. The reviewer check requires the separate reviewer model and instructions. It fails if only the main session runs. A passing trace still leaves the live checks in section 6.
+
+```sh
+image="programos-foundry-trace-$$"
+git archive HEAD | docker build -t "$image" -f container/foundry-compat.Dockerfile -
+docker run --rm --network none "$image"
+docker run --rm --network none "$image" --web
+docker run --rm --network none --entrypoint node "$image" --test /trace/foundry-compatibility-metadata.test.mjs
+docker image rm "$image"
+```
+
 ## 5. How failover behaves
 
 - The proxy counts results per provider. A network error or a 401, 403, 429 or 5xx answer is a failure. A 2xx answer to a model call (a POST to `v1/messages` or `v1/complete` itself) resets the count; a 2xx answer to anything else (the sign-in key exchange, the model list, token counting, batches) does not, because it says nothing about model calls. Other answers (a 400, for example) change nothing.

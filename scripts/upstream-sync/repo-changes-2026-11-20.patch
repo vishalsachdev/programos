@@ -12540,7 +12540,7 @@ index 0000000000000000000000000000000000000000..4883b614f7def80b7efaf1163f4f618b
 +  });
 +});
 diff --git a/src/container-runtime.ts b/src/container-runtime.ts
-index 2dd01c1c3ea91c3850e160b469caacb7df0db5a5..6214a34c7b52c58c26efdda6b228c7d9902c828b 100644
+index 2dd01c1c3ea91c3850e160b469caacb7df0db5a5..9361656e178ec6c85bf00884f4e3474aecdb077a 100644
 --- a/src/container-runtime.ts
 +++ b/src/container-runtime.ts
 @@ -6,6 +6,7 @@ import { execFileSync, execSync } from 'child_process';
@@ -12635,7 +12635,7 @@ index 2dd01c1c3ea91c3850e160b469caacb7df0db5a5..6214a34c7b52c58c26efdda6b228c7d9
 +  return dockerDesktop ? 'open' : 'restricted';
 +}
 +
-+// Proxy startup resolves this first. Rebinding requires a host restart.
++// Startup checks, the proxy and container runs share this mode until restart.
 +let networkMode: ContainerNetworkMode | undefined;
 +export function containerNetworkMode(): ContainerNetworkMode {
 +  return (networkMode ??= resolveContainerNetworkMode(
@@ -17249,6 +17249,128 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +  cached.clear();
 +  pending.clear();
 +}
+diff --git a/src/foundry-network.test.ts b/src/foundry-network.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f4bb6b29f6b711fb5a08750c87e079be7750df98
+--- /dev/null
++++ b/src/foundry-network.test.ts
+@@ -0,0 +1,116 @@
++import fs from 'fs';
++import os from 'os';
++import path from 'path';
++import { afterEach, describe, expect, it, vi } from 'vitest';
++
++const settings: Record<string, string> = {};
++vi.mock('./env.js', () => ({
++  readEnvFile: (keys: string[]) =>
++    Object.fromEntries(
++      Object.entries(settings).filter(([k]) => keys.includes(k)),
++    ),
++}));
++
++const managed = {
++  MODEL_PROVIDERS: 'foundry',
++  ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
++  FOUNDRY_AUTH_MODE: 'entra',
++  FOUNDRY_MANAGED_IDENTITY: '1',
++};
++
++async function startupCheck(env: Record<string, string>, network?: string) {
++  // A new host resolves its provider list and network only once.
++  vi.resetModules();
++  vi.stubEnv('CONTAINER_NETWORK', network);
++  Object.assign(settings, env);
++  const { assertFoundryNetwork } = await import('./model-provider.js');
++  return assertFoundryNetwork;
++}
++
++afterEach(() => {
++  vi.unstubAllEnvs();
++  vi.restoreAllMocks();
++  for (const key of Object.keys(settings)) delete settings[key];
++});
++
++describe('Foundry network at startup', () => {
++  const refusal =
++    /FOUNDRY_MANAGED_IDENTITY.*CONTAINER_NETWORK=open.*set CONTAINER_NETWORK=restricted/i;
++
++  it('refuses managed identity with an explicitly open network', async () => {
++    const check = await startupCheck(
++      { ...managed, CONTAINER_NETWORK: 'restricted' },
++      'open',
++    );
++    expect(check).toThrow(refusal);
++  });
++
++  it('refuses managed identity when Docker Desktop defaults to open', async () => {
++    vi.spyOn(os, 'platform').mockReturnValue('darwin');
++    const check = await startupCheck(managed);
++    expect(check).toThrow(refusal);
++  });
++
++  it('also refuses a managed identity for a backup provider on an open network', async () => {
++    const check = await startupCheck({
++      ...managed,
++      MODEL_PROVIDERS: 'anthropic,foundry',
++      ANTHROPIC_API_KEY: 'test',
++      FOUNDRY_MANAGED_IDENTITY: 'on',
++      FOUNDRY_ENTRA_CLIENT_ID: 'test-id',
++      CONTAINER_NETWORK: 'open',
++    });
++    expect(check).toThrow(refusal);
++  });
++
++  it('allows managed identity on a restricted network', async () => {
++    const check = await startupCheck(managed, 'restricted');
++    expect(check).not.toThrow();
++  });
++
++  it.each([
++    'FOUNDRY_ENTRA_CLIENT_SECRET',
++    'FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH',
++  ])('allows a service principal with %s on an open network', async (key) => {
++    const check = await startupCheck(
++      {
++        ...managed,
++        FOUNDRY_MANAGED_IDENTITY: 'off',
++        FOUNDRY_ENTRA_TENANT_ID: 'test-tenant',
++        FOUNDRY_ENTRA_CLIENT_ID: 'test-client',
++        [key]: 'test',
++      },
++      'open',
++    );
++    expect(check).not.toThrow();
++  });
++
++  it('allows API-key mode on an open network', async () => {
++    const check = await startupCheck(
++      {
++        MODEL_PROVIDERS: 'foundry',
++        ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
++        ANTHROPIC_FOUNDRY_API_KEY: 'test',
++      },
++      'open',
++    );
++    expect(check).not.toThrow();
++  });
++
++  it('ignores unused identity settings when Foundry is absent', async () => {
++    const check = await startupCheck(
++      { ...managed, MODEL_PROVIDERS: 'anthropic', ANTHROPIC_API_KEY: 'test' },
++      'open',
++    );
++    expect(check).not.toThrow();
++  });
++
++  it('checks before container startup or channel connection', () => {
++    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
++    const main = source.slice(source.indexOf('async function main()'));
++    const check = main.indexOf('assertFoundryNetwork();');
++    expect(check).toBeGreaterThan(0);
++    expect(check).toBeLessThan(main.indexOf('ensureContainerSystemRunning();'));
++    expect(check).toBeLessThan(main.indexOf('.connect('));
++  });
++});
 diff --git a/src/gate-result-log.test.ts b/src/gate-result-log.test.ts
 index 058ff50a6135ffa71842a50726373d71c2294ab6..13ef7e2b59305f7bcdb53d235d321c450682f264 100644
 --- a/src/gate-result-log.test.ts
@@ -21079,7 +21201,7 @@ index 0000000000000000000000000000000000000000..8d5ed4ff95e4e60490caee25e48a6e1e
 +  );
 +}
 diff --git a/src/index.ts b/src/index.ts
-index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4e35e695c 100644
+index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04faf19edcf 100644
 --- a/src/index.ts
 +++ b/src/index.ts
 @@ -12,7 +12,15 @@ import {
@@ -21115,17 +21237,20 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    getLastBotMessageTimestamp,
    getMessagesSince,
    getNewMessages,
-@@ -47,7 +56,8 @@ import {
+@@ -47,7 +56,11 @@ import {
    storeChatMetadata,
    storeMessage,
  } from './db.js';
 -import { readEnvFile } from './env.js';
 +import { checkEnvFilePermissions, readEnvFile } from './env.js';
-+import { setProviderChangeNotifier } from './model-provider.js';
++import {
++  assertFoundryNetwork,
++  setProviderChangeNotifier,
++} from './model-provider.js';
  import { GroupQueue } from './group-queue.js';
  import {
    readGroupTemplate,
-@@ -61,7 +71,6 @@ import {
+@@ -61,7 +74,6 @@ import {
    trustedBodyAddressesFromContext,
    formatGateRefusal,
    type DeliveryGateContext,
@@ -21133,7 +21258,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    setDeliveryShortfallAlerter,
    warnIfShortReply,
  } from './delivery-gate.js';
-@@ -76,6 +85,7 @@ import {
+@@ -76,6 +88,7 @@ import {
    loadSenderAllowlist,
    shouldDropMessage,
  } from './sender-allowlist.js';
@@ -21141,7 +21266,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
  import { startSessionCleanup } from './session-cleanup.js';
  import { startDeliveryCheck } from './email-delivery-check.js';
  import { startSchedulerLoop } from './task-scheduler.js';
-@@ -90,6 +100,7 @@ import { prepareWorkingContext } from './working-context.js';
+@@ -90,6 +103,7 @@ import { prepareWorkingContext } from './working-context.js';
  import { logger } from './logger.js';
  import {
    flushAuditLog,
@@ -21149,7 +21274,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    logCcContextSuppressionOnce,
    logDeadLetterOnce,
    logDeliveryProblem,
-@@ -111,6 +122,7 @@ import { resolveEmailGateContext } from './email-gate-context.js';
+@@ -111,6 +125,7 @@ import { resolveEmailGateContext } from './email-gate-context.js';
  import { buildRecentWorkSection } from './recent-work.js';
  import {
    clearDeliveryState,
@@ -21157,7 +21282,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    loadDeliveryState,
    saveDeliveryState,
  } from './delivery-state.js';
-@@ -121,10 +133,19 @@ import {
+@@ -121,10 +136,19 @@ import {
    type SentAuditArgs,
  } from './delivery-processor.js';
  import { stripMarkdown } from './email-format.js';
@@ -21177,7 +21302,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
  
  let lastTimestamp = '';
  let sessions: Record<string, string> = {};
-@@ -134,7 +155,7 @@ let messageLoopRunning = false;
+@@ -134,7 +158,7 @@ let messageLoopRunning = false;
  
  const channels: Channel[] = [];
  const queue = new GroupQueue();
@@ -21186,7 +21311,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    logger.error({ text }, 'Alert channel is not initialized');
    // Never resolve silently: an unsent alert must not look delivered to the
    // shortfall-replay layer, which deletes an alert only on confirmation.
-@@ -583,18 +604,22 @@ function auditPreparedSent(args: SentAuditArgs): AuditWriteResult {
+@@ -583,18 +607,22 @@ function auditPreparedSent(args: SentAuditArgs): AuditWriteResult {
              );
              return 'write-failed' as const;
            }
@@ -21221,7 +21346,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
          })();
  
    if (auditResult === 'written') {
-@@ -647,6 +672,9 @@ async function runAgent(
+@@ -647,6 +675,9 @@ async function runAgent(
      if (output.result !== null && output.result !== undefined) {
        sawUsableResult = true;
      }
@@ -21231,7 +21356,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
      if (onOutput) await onOutput(output);
    };
  
-@@ -689,6 +717,9 @@ async function runAgent(
+@@ -689,6 +720,9 @@ async function runAgent(
      .join('\n\n');
  
    try {
@@ -21241,7 +21366,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
      const imageAttachments =
        agentMode === 'normal' ? parseImageReferences(prompt) : [];
  
-@@ -866,16 +897,64 @@ function ensureContainerSystemRunning(): void {
+@@ -866,16 +900,65 @@ function ensureContainerSystemRunning(): void {
  }
  
  async function main(): Promise<void> {
@@ -21255,6 +21380,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
 +
 +  // OUTBOUND_MAIL_PROVIDER=smtp: only an encrypted, authenticated submission.
 +  assertOutboundMailConfigured();
++  assertFoundryNetwork();
 +
 +  // EMAIL_AUTH_*: read once from the process environment and `.env`, a
 +  // value the host does not know stops it, and the mode in effect is logged.
@@ -21307,7 +21433,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    );
  
    // Graceful shutdown handlers
-@@ -1028,7 +1107,10 @@ async function main(): Promise<void> {
+@@ -1028,7 +1111,10 @@ async function main(): Promise<void> {
    // fire-and-forget catch it themselves; the shortfall-alert replay layer needs
    // the rejection, because a swallowed failure there reads as a confirmed
    // delivery and drops the alert permanently (round-3 review P1).
@@ -21319,7 +21445,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
      const alertJid = resolveDeadLetterJid();
      const alertChannel = findChannel(channels, alertJid);
      if (!alertChannel) {
-@@ -1044,18 +1126,36 @@ async function main(): Promise<void> {
+@@ -1044,18 +1130,36 @@ async function main(): Promise<void> {
        throw new Error(`Alert delivery failed: ${outcome.reason}`);
      }
    };
@@ -21359,7 +21485,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..822aea0b5f95e4305bad01a3ea5b7fe4
    /**
     * G46-gated send for non-streaming paths (scheduler forwards, IPC
     * messages): validates against the owning channel's declared profile.
-@@ -1143,12 +1243,21 @@ async function main(): Promise<void> {
+@@ -1143,12 +1247,21 @@ async function main(): Promise<void> {
      },
    });
    startSessionCleanup();
@@ -22152,10 +22278,10 @@ index 0000000000000000000000000000000000000000..44ffaec43b5b51d8e06b4db61048deb8
 +});
 diff --git a/src/model-provider.ts b/src/model-provider.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..c1d4124f9945aef5c0da9ba39bccc6dbd29c647d
+index 0000000000000000000000000000000000000000..10b1fd567a969fce17e4db898ac7b7ed52f2ed75
 --- /dev/null
 +++ b/src/model-provider.ts
-@@ -0,0 +1,431 @@
+@@ -0,0 +1,446 @@
 +/**
 + * Model providers for the agent, in a configured order, with a circuit
 + * breaker per provider.
@@ -22167,6 +22293,7 @@ index 0000000000000000000000000000000000000000..c1d4124f9945aef5c0da9ba39bccc6db
 + * Settings are read from `.env` (they are secrets or sit beside secrets).
 + * Breaker state is in memory only: a restart forgets it.
 + */
++import { containerNetworkMode } from './container-runtime.js';
 +import { readEnvFile } from './env.js';
 +import type { FoundryAuth } from './foundry-auth.js';
 +import { logger } from './logger.js';
@@ -22462,6 +22589,20 @@ index 0000000000000000000000000000000000000000..c1d4124f9945aef5c0da9ba39bccc6db
 +export function getModelProviderConfig(): ModelProviderConfig {
 +  if (!config) config = loadModelProviderConfig();
 +  return config;
++}
++
++// Check even a backup provider before starting containers or accepting mail.
++export function assertFoundryNetwork(): void {
++  const auth = getModelProviderConfig().foundry?.auth;
++  if (
++    auth?.mode === 'entra' &&
++    auth.managedIdentity &&
++    containerNetworkMode() === 'open'
++  ) {
++    throw new Error(
++      'FOUNDRY_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open because a container could obtain the VM identity token. Set CONTAINER_NETWORK=restricted.',
++    );
++  }
 +}
 +
 +/** Called on a provider change with a short text. It must not throw. */

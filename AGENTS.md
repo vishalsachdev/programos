@@ -279,6 +279,8 @@ the person. The pilot is not done until every line is ticked or has a written re
   policy and no approval. Foundry can use an API key or Microsoft Entra ID on the
   host, with a managed identity on an Azure VM or a service principal using a
   certificate or secret. Both Entra paths have local fake-server tests only.
+  With Foundry managed identity, the host refuses to start on an open
+  container network. Set `CONTAINER_NETWORK=restricted` (choice 17).
   One instance serves one program.
 - **Steps that apply:** the pilot's steps, with the approved values. Do the live
   checks in `docs/model-providers.md`, section 6, before the person relies on Foundry.
@@ -378,7 +380,9 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 - *First pilot:* one provider, the one your institution allows. No backup yet: a
   backup is a second place your team's mail goes, and the failover has run only
   against fake servers. For Foundry on an Azure VM, use a managed identity when
-  the institution approves it. A service principal with a certificate is the
+  the institution approves it. With `FOUNDRY_MANAGED_IDENTITY=1`, the host
+  refuses to start if the network is open, even for a backup Foundry provider.
+  Set `CONTAINER_NETWORK=restricted`. A service principal with a certificate is the
   next choice. An API key is for the case where the unit specifically approves
   holding and rotating that key. All three need the live checks.
 - *Cost to the person:* an account and an approved way to sign in. A managed
@@ -736,10 +740,12 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     unless `WEBHOOK_HOST=127.0.0.1` is set, and the host logs a warning at each
     start while it is not. Set it (choice 8).
   - Whatever the agent puts in a model request goes to the model provider.
-  - **An Azure VM's managed-identity metadata service is a host credential
-    boundary.** With `CONTAINER_NETWORK=open`, a container may reach it on some
-    host networks. Use `restricted` and check the container cannot reach
-    `169.254.169.254` before accepting mail.
+  - **Foundry managed identity requires a restricted network.** On an open
+    network a container could obtain the VM's token from its metadata service.
+    The host refuses to start if Foundry uses `FOUNDRY_MANAGED_IDENTITY=1`
+    and the network is open, including by default on Docker Desktop.
+    Set `CONTAINER_NETWORK=restricted` and still check that a container cannot
+    reach `169.254.169.254` before accepting mail.
 - *Settings:* `CONTAINER_NETWORK`, `AGENT_WEB_TOOLS` (process, else .env; both
   are read at start, so even new containers keep the previous settings until the host restarts); `CONTAINER_NETWORK_NAME`
   (process; the Docker network's name, default `nanoclaw-agents`; change it only

@@ -38,7 +38,7 @@ A "real program repo" means `PROGRAM_ORIGIN_PATTERN` or `PROGRAM_ORIGIN_URL` is 
 | `ANTHROPIC_FOUNDRY_BASE_URL` | .env | None | The full Foundry base URL. Entra requires HTTPS outside loopback tests | 1 |
 | `ANTHROPIC_FOUNDRY_API_KEY` | .env | None | The Foundry key. It stays on the host | 1 |
 | `FOUNDRY_AUTH_MODE` | .env | `api-key` | `api-key` uses `ANTHROPIC_FOUNDRY_API_KEY`. `entra` gets a host-only Microsoft Entra bearer token | 1 |
-| `FOUNDRY_MANAGED_IDENTITY` | .env | Off | `1` with Entra authentication uses the Azure VM's managed identity. A user-assigned identity also needs `FOUNDRY_ENTRA_CLIENT_ID` | 1 |
+| `FOUNDRY_MANAGED_IDENTITY` | .env | Off | `1` with Entra authentication uses the Azure VM's managed identity. A user-assigned identity also needs `FOUNDRY_ENTRA_CLIENT_ID`. When Foundry is listed, even as a backup, the host refuses to start on an open network (including the Docker Desktop default). Set `CONTAINER_NETWORK=restricted` | 1 |
 | `FOUNDRY_ENTRA_TENANT_ID`, `FOUNDRY_ENTRA_CLIENT_ID` | .env | None | The tenant and application IDs for an Entra service principal. The client ID also selects a user-assigned managed identity | 1 |
 | `FOUNDRY_ENTRA_CLIENT_SECRET`, `FOUNDRY_ENTRA_CLIENT_CERTIFICATE_PATH` | .env | None | Choose one for an Entra service principal. The certificate file stays on the host and must be readable only by the service user | 1 |
 | `FOUNDRY_KEY_HEADER` | .env | `api-key` | The header that carries the Foundry key: `api-key` or `x-api-key` | 1 |

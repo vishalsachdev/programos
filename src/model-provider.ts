@@ -9,6 +9,7 @@
  * Settings are read from `.env` (they are secrets or sit beside secrets).
  * Breaker state is in memory only: a restart forgets it.
  */
+import { containerNetworkMode } from './container-runtime.js';
 import { readEnvFile } from './env.js';
 import type { FoundryAuth } from './foundry-auth.js';
 import { logger } from './logger.js';
@@ -304,6 +305,20 @@ let notifier: ((text: string) => void) | null = null;
 export function getModelProviderConfig(): ModelProviderConfig {
   if (!config) config = loadModelProviderConfig();
   return config;
+}
+
+// Check even a backup provider before starting containers or accepting mail.
+export function assertFoundryNetwork(): void {
+  const auth = getModelProviderConfig().foundry?.auth;
+  if (
+    auth?.mode === 'entra' &&
+    auth.managedIdentity &&
+    containerNetworkMode() === 'open'
+  ) {
+    throw new Error(
+      'FOUNDRY_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open because a container could obtain the VM identity token. Set CONTAINER_NETWORK=restricted.',
+    );
+  }
 }
 
 /** Called on a provider change with a short text. It must not throw. */

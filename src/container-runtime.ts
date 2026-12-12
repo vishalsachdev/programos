@@ -114,7 +114,7 @@ export function resolveContainerNetworkMode(
   return dockerDesktop ? 'open' : 'restricted';
 }
 
-// Proxy startup resolves this first. Rebinding requires a host restart.
+// Startup checks, the proxy and container runs share this mode until restart.
 let networkMode: ContainerNetworkMode | undefined;
 export function containerNetworkMode(): ContainerNetworkMode {
   return (networkMode ??= resolveContainerNetworkMode(

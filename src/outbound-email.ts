@@ -10,7 +10,7 @@
  * match, env token, HMAC per-send, group window, exclusivity check) leaks
  * through one of them.
  */
-import { createHash, randomUUID } from 'crypto';
+import { randomUUID } from 'crypto';
 
 import { logOutboundEmail } from './audit-log.js';
 import { AGENT_INBOX_ADDRESSES, DEFAULT_BOT_EMAIL } from './config.js';
@@ -28,7 +28,7 @@ import {
 } from './channels/webhook-allowlist.js';
 import { stripMarkdown } from './email-format.js';
 import { readEnvFile } from './env.js';
-import { BOT_MAIL_DOMAIN } from './instance-identity.js';
+import { outboundMessageId } from './outbound-message-id.js';
 import { addressesMissingFromLastSnapshot } from './allowlist-snapshot.js';
 import { recordDeliveryNote } from './delivery-notes.js';
 import { recordEmailSent } from './email-delivery-check.js';
@@ -728,11 +728,7 @@ async function executeSendOutboundEmailResult(
 
   const botEmail = resendEnv.SEND_FROM_EMAIL || DEFAULT_BOT_EMAIL;
   const replyTo = opts.forceBotReplyTo ? botEmail : email.reply_to || botEmail;
-  const messageIdToken = createHash('sha256')
-    .update(opts.deliveryId)
-    .digest('hex')
-    .slice(0, 32);
-  const msgId = `<outreach-${messageIdToken}@${BOT_MAIL_DOMAIN}>`;
+  const msgId = outboundMessageId(opts.deliveryId);
   const plainText = stripMarkdown(gatedBody);
 
   const providerDeadlineMs = getProviderTimeoutMs();

@@ -1,4 +1,6 @@
-# Inbound mail intake
+# Cloudflare mail intake
+
+For Microsoft 365, use the separate [Graph reader guide](../docs/graph-intake.md). Run `npm ci` in the root and here before running the combined intake tests. Both methods have local tests only.
 
 A Cloudflare Email Worker that receives mail for the ProgramOS agent's address and hands it to the ProgramOS host. For each message it:
 

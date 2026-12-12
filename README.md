@@ -17,6 +17,7 @@ The ProgramOS agent answers questions from an allowlisted team by email (and Tel
 | The agent that runs in a container for each message, and its skills | `container/` |
 | The agent's instructions for each channel | `groups/` |
 | Setup wizard and operations script examples | `setup/`, `scripts/` |
+| Optional Microsoft 365 shared Inbox reader. Tested locally only | [Graph intake](./docs/graph-intake.md) |
 | A mail intake worker for Cloudflare Email Routing. New, and not yet run against live services | [`inbound/`](./inbound/) |
 | Instructions for your coding agent | [`AGENTS.md`](./AGENTS.md) |
 | A skeleton for your knowledge-base repo | [`templates/program-repo/`](./templates/program-repo/) |
@@ -84,6 +85,7 @@ The code is the source of truth. The documents below cover what the code cannot 
 | [`docs/data-handling.md`](./docs/data-handling.md) | What data reaches each outside service and each storage place, who can read it, what is and is not deleted, and what to decide before go-live | Yes; traced from the code 2026-11-19 |
 | [`docs/illinois/data-handling.md`](./docs/illinois/data-handling.md) | One university's open data questions, none verified | Open items only |
 | [`docs/illinois/hosting.md`](./docs/illinois/hosting.md) | Getting a virtual machine in the university's Azure: what its public pages say, and the open questions | Quotes from public pages read 2026-11-20; the rest not verified |
+| [`docs/graph-intake.md`](./docs/graph-intake.md) | One shared Inbox, permissions, recovery, failure reports and fixture sources | Tested locally only |
 | [`inbound/README.md`](./inbound/README.md) | The mail intake worker: setup, the files and payload it writes, failure handling, what was not verified | Yes; its output is run through the real webhook handler in a test |
 | [`docs/illinois/email-quickstart.md`](./docs/illinois/email-quickstart.md) | One university: a unit mailbox that redirects to the ProgramOS agent's domain, the intake worker, and the reply by the default provider or SMTP | Yes for the settings and the flow (rewritten 2026-11-20); never run end to end. University claims quoted from public pages or marked not verified |
 | [`docs/illinois/institutional-address.md`](./docs/illinois/institutional-address.md) | One university: what sending as a campus address needs, and the questions to ask its central IT office | One public page quoted; the rest not verified |

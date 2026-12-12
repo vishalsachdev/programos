@@ -197,3 +197,15 @@ describe('Foundry network at startup', () => {
     expect(check).toBeLessThan(main.indexOf('.connect('));
   });
 });
+
+it('protects a Graph VM identity even without Foundry or a reply sensor', async () => {
+  vi.stubEnv('BEHAVIOUR_SENSOR_DISABLED', '1');
+  expect(await startupCheck({ GRAPH_MANAGED_IDENTITY: '1' }, 'open')).toThrow(
+    /GRAPH_MANAGED_IDENTITY/,
+  );
+  expect(
+    await startupCheck({ GRAPH_MANAGED_IDENTITY: '1' }, 'restricted'),
+  ).not.toThrow();
+  vi.stubEnv('GRAPH_MANAGED_IDENTITY', '1');
+  expect(await startupCheck({}, 'open')).toThrow(/GRAPH_MANAGED_IDENTITY/);
+});

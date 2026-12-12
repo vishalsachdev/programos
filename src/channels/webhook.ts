@@ -46,6 +46,7 @@ import { mirrorReplyCc } from '../reply-cc-mirror.js';
 import { getHttpRoute } from './http-routes.js';
 import { handleGithubPushRequest } from './github-push-events.js';
 import { handleResendWebhookRequest } from './resend-events.js';
+import { recordGraphReport } from './graph-report.js';
 import { recordDeliveryEvent } from '../email-delivery-check.js';
 import { isBoxNotification, senderDomain } from './box-notifications.js';
 import {
@@ -849,6 +850,15 @@ registerChannel('webhook', (opts) => {
           let activeQuota: { sender: string; windowStart: number } | undefined;
           try {
             const body = JSON.parse(Buffer.concat(chunks).toString());
+            if (url.pathname === '/graph-intake/ndr') {
+              // Reader-to-host only, behind the normal bearer check. No mail,
+              // sender assertions or arbitrary audit text on this route.
+              res.writeHead(
+                recordGraphReport(body?.messageId, logDeliveryProblem),
+              );
+              res.end();
+              return;
+            }
             const {
               filename,
               subject,

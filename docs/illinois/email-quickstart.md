@@ -2,6 +2,8 @@
 
 **Status: rewritten 2026-11-20 against the code on `main`. The flow has not run end to end, at the university or anywhere else.** Statements about what the university's mail system allows are quoted from public university pages read on 2026-11-20, with the link; anything those pages do not say is marked "not verified, ask the central IT office". This page states no university policy of its own.
 
+**Alternative to the redirect, unverified at Illinois.** The [Graph reader](../graph-intake.md) can read a shared Inbox directly. It still files mail on GitHub. It does not grant permission to send from a campus address. Take [these questions](./microsoft-path.md) to the mail and privacy offices first. No live tenant was tested.
+
 It is part of the Illinois track ([`README.md`](./README.md)). The generic pages it relies on are [`../../inbound/README.md`](../../inbound/README.md) (the intake worker), [`../setup-reference.md`](../setup-reference.md) (settings, the inbound contract, outbound mail over SMTP) and `AGENTS.md`, choices 5 and 6.
 
 ## The flow

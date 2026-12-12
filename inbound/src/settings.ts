@@ -83,7 +83,7 @@ export function maxMessageBytes(env: Env): number {
 }
 
 /** Read on its own too, so attempts are still counted when a setting is wrong. */
-export function maxAttempts(env: Env): number {
+export function maxAttempts(env: Omit<Env, 'PENDING'>): number {
   return positiveInt(env.MAX_ATTEMPTS, DEFAULT_MAX_ATTEMPTS);
 }
 
@@ -91,7 +91,7 @@ export function maxAttempts(env: Env): number {
  * Which servers' authentication results are read (`auth.ts`). All three are
  * empty by default: nothing is read and the host's verdict is "unknown".
  */
-export function authTrust(env: Env): AuthTrust {
+export function authTrust(env: Omit<Env, 'PENDING'>): AuthTrust {
   const platform = hostNameList(
     env.PLATFORM_AUTHSERV_ID,
     'PLATFORM_AUTHSERV_ID',
@@ -127,7 +127,10 @@ export function authTrust(env: Env): AuthTrust {
   };
 }
 
-function required(env: Env, key: keyof Env): string {
+function required(
+  env: Omit<Env, 'PENDING'>,
+  key: keyof Omit<Env, 'PENDING'>,
+): string {
   const value = env[key];
   if (typeof value !== 'string' || value.trim() === '') {
     throw new Error(`Missing setting ${key}`);
@@ -135,7 +138,7 @@ function required(env: Env, key: keyof Env): string {
   return value.trim();
 }
 
-export function readSettings(env: Env): Settings {
+export function readSettings(env: Omit<Env, 'PENDING'>): Settings {
   const githubRepo = required(env, 'GITHUB_REPO');
   if (!/^[\w.-]+\/[\w.-]+$/.test(githubRepo)) {
     throw new Error('GITHUB_REPO must look like owner/name');

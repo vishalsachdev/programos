@@ -16,7 +16,7 @@ For a unit at the University of Illinois that sets up ProgramOS. It uses the sam
 | 6 | [`service-ownership.md`](./service-ownership.md): unit accounts, secrets and handover | Choice 9, "Accounts and secrets" |
 | 7 | [`github-enterprise.md`](./github-enterprise.md): the knowledge-base repo on github.com in the unit's Shared GitHub Service organisation | Choice 7 |
 | 8 | [`teams-alerts.md`](./teams-alerts.md): whether the university's tenant allows a Workflows webhook for operator alerts (route not verified against a live tenant) | Choice 4 |
-| 9 | [`microsoft-path.md`](./microsoft-path.md): the open questions for a Microsoft-first setup (Foundry, Graph mail, Teams) | A later step, after a pilot |
+| 9 | [`microsoft-path.md`](./microsoft-path.md): the open questions for a Microsoft-first setup (Foundry, Graph mail, Teams) | Choice 5 before using Graph, otherwise a later step |
 
 For "Try it" (one person, a laptop, test data only) only page 1 matters, and only if the person must use a university-approved model even for a trial.
 

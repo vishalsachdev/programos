@@ -324,6 +324,19 @@ export function getModelProviderConfig(): ModelProviderConfig {
 
 // Check even a backup provider before starting containers or accepting mail.
 export function assertFoundryNetwork(): void {
+  // A VM identity belongs to the machine, even when only a separate
+  // mailbox reader uses it. Check before any provider or sensor selection.
+  const graphFlags = [
+    process.env.GRAPH_MANAGED_IDENTITY,
+    readEnvFile(['GRAPH_MANAGED_IDENTITY']).GRAPH_MANAGED_IDENTITY,
+  ];
+  if (graphFlags.some((flag) => flag && flag !== '0' && flag !== '1'))
+    throw new Error('GRAPH_MANAGED_IDENTITY must be 1 or 0');
+  if (graphFlags.includes('1') && containerNetworkMode() === 'open') {
+    throw new Error(
+      'GRAPH_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open. Set CONTAINER_NETWORK=restricted.',
+    );
+  }
   const auth = getModelProviderConfig().foundry?.auth;
   // A sensor configuration error stops its requests, but cannot prevent a
   // container from reaching VM metadata. Check the switch before parsing

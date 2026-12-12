@@ -79,9 +79,11 @@ vi.mock('../outbound-email.js', async (importOriginal) => {
 });
 
 import './webhook.js';
+import * as readers from '../repo-reader.js';
 import { connectOnFreePort } from '../test-support/webhook-test-port.js';
 import { flushAuditLog } from '../audit-log.js';
 import {
+  getDatabase,
   _closeDatabase,
   _initTestDatabase,
   getRoutedApprovalEvidence,
@@ -98,6 +100,7 @@ interface Contract {
 }
 
 interface WorkerPayload {
+  auth: { envelope_from_domain: string };
   filename: string;
   subject: string;
   from: string;
@@ -127,7 +130,7 @@ function git(cwd: string, ...args: string[]): string {
 const upstream = path.join(hoisted.dir, 'upstream');
 
 /** Both files in one commit by the intake author: what the worker does. */
-function commitAsWorker(
+function commitFixture(
   name: string,
   authorEmail = contract.gitAuthorEmail,
 ): WorkerPayload {
@@ -192,7 +195,14 @@ function pushEvent(): Promise<{ status: number; body: string }> {
   return post('/api/github-push', body, { 'x-hub-signature-256': sig });
 }
 
-describe('mail filed by the intake worker in inbound/', () => {
+describe.each(['Cloudflare', 'Graph'])('%s intake', (source) => {
+  function commitAsWorker(name: string) {
+    const payload = commitFixture(name);
+    // inbound/test/graph.test.ts checks the exact same bytes and payload,
+    // except Graph has no independent SMTP envelope domain to report.
+    if (source === 'Graph') payload.auth.envelope_from_domain = '';
+    return payload;
+  }
   const onMessage = vi.fn();
   let checkout: string;
   let disconnect: (() => Promise<void>) | undefined;
@@ -231,6 +241,11 @@ describe('mail filed by the intake worker in inbound/', () => {
       process.env.PROGRAM_READ_MIRROR!,
     ]);
 
+    // The second transport starts with a fresh mirror at the same path.
+    _initTestDatabase();
+    const reader = new readers.RepoReader(process.env.PROGRAM_READ_MIRROR!);
+    expect(reader.init()).toBe(true);
+    vi.spyOn(readers, 'getRepoReader').mockReturnValue(reader);
     vi.stubGlobal('fetch', mocks.telegramFetch);
     const channel = getChannelFactory('webhook')?.({
       onMessage,
@@ -261,9 +276,51 @@ describe('mail filed by the intake worker in inbound/', () => {
 
   afterAll(async () => {
     await disconnect?.();
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
     fs.rmSync(hoisted.dir, { recursive: true, force: true });
   });
+
+  if (source === 'Graph')
+    it('records only reports tied to an actual send, behind the existing secret, without agent dispatch', async () => {
+      const id =
+        '<outreach-' +
+        crypto
+          .createHash('sha256')
+          .update('example-send')
+          .digest('hex')
+          .slice(0, 32) +
+        '@example.org>';
+      const report = (messageId: string, secret = 'test-secret') =>
+        post('/graph-intake/ndr', JSON.stringify({ messageId }), {
+          authorization: 'Bearer ' + secret,
+        });
+      expect((await report(id, 'wrong')).status).toBe(401);
+      expect((await report(id)).status).toBe(204);
+      getDatabase()
+        .prepare(
+          `INSERT INTO outbound_email_outbox
+      (delivery_id,lane,status,email_json,send_options_json,result_json,intended_json,created_at,updated_at)
+      VALUES ('example-send','transactional','sent','{}','{}',?,'[]','now','now')`,
+        )
+        .run(JSON.stringify({ status: 'sent', resendId: 'provider-57' }));
+      expect((await report(id)).status).toBe(200);
+      expect((await report(id)).status).toBe(200);
+      const dir = path.join(
+        process.env.PROGRAM_HOST_REPO!,
+        'discussions',
+        'audit-log',
+      );
+      const text = fs
+        .readdirSync(dir)
+        .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'))
+        .join('');
+      expect(
+        text.match(/Delivery-Problem-ID:\*\* graph-ndr:provider-57/g),
+      ).toHaveLength(1);
+      expect(onMessage).not.toHaveBeenCalled();
+      expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
+    });
 
   it('accepts the payload for a plain question, points the agent at the Markdown copy, and skips a repeat', async () => {
     const payload = commitAsWorker('plain-question');

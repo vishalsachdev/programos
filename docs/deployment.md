@@ -16,7 +16,7 @@ The code is the source of truth for how the ProgramOS agent runs. This page hold
 | Trial | A laptop | Telegram only, one chat (the ProgramOS agent polls Telegram) | None |
 | Pilot | A virtual machine, always on (the recipe below) | Telegram and email | One HTTPS endpoint behind a reverse proxy |
 
-Email needs two things that Telegram does not: a public HTTPS endpoint and an inbound mail intake service (`AGENTS.md`, "Inbound mail"). `inbound/` holds one, for a domain on Cloudflare Email Routing; it runs at Cloudflare, not on this host, and needs a GitHub token for the knowledge-base repo. It has not been run against live services yet, so plan a real test. With another mail provider you write the service yourself. Plan for that work before you promise email to your team.
+Email needs two things that Telegram does not: a public HTTPS endpoint and an inbound mail intake service (`AGENTS.md`, "Inbound mail"). `inbound/` holds one, for a domain on Cloudflare Email Routing; it runs at Cloudflare, not on this host, and needs a GitHub token for the knowledge-base repo. It has not been run against live services yet, so plan a real test. Microsoft 365 shared mailboxes can use a separate [Graph reader](./graph-intake.md) on the host, tested only with local stand-ins. Other providers require a custom service. Plan for that work before you promise email to your team.
 
 ## The supported recipe: one virtual machine
 

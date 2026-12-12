@@ -101,3 +101,34 @@ test(
     assert.ok(!stdout.includes('/_t/'));
   },
 );
+
+test('a title, extra reviewer or an early main request cannot replace the follow-up', () => {
+  for (const role of ['title', 'reviewer'])
+    assert.throws(
+      () => validateTrace([...recorded.slice(0, 2), { ...recorded[2], role }]),
+      /follow-up/,
+    );
+  assert.throws(
+    () => validateTrace([recorded[0], recorded[2], recorded[1]]),
+    /follow-up/,
+  );
+  assert.throws(
+    () => validateTrace([recorded[1], recorded[0], recorded[2]]),
+    /reviewer/,
+  );
+});
+
+test('only a complete successful main result closes the probe', async () => {
+  const { hasMainResult } =
+    await import('./foundry-compatibility-metadata.mjs');
+  const frame = (result, status = 'success') =>
+    '---NANOCLAW_OUTPUT_START---\n' +
+    JSON.stringify({ status, result }) +
+    '\n---NANOCLAW_OUTPUT_END---\n';
+  const reviewer = frame('REVIEW_DONE');
+  const main = frame('MAIN_DONE');
+  assert.equal(hasMainResult(reviewer + frame('OK')), false);
+  assert.equal(hasMainResult(reviewer + frame('MAIN_DONE', 'error')), false);
+  assert.equal(hasMainResult(reviewer + main.slice(0, -5)), false);
+  assert.equal(hasMainResult(reviewer + main), true);
+});

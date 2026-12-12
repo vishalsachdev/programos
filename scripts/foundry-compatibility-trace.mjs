@@ -7,7 +7,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { randomBytes } from 'node:crypto';
 import http from 'node:http';
-import { validateTrace } from './foundry-compatibility-metadata.mjs';
+import {
+  hasMainResult,
+  validateTrace,
+} from './foundry-compatibility-metadata.mjs';
 import {
   registerProxyCaller,
   revokeProxyCaller,
@@ -147,7 +150,10 @@ const upstream = http.createServer(async (req, res) => {
         ? taskResponse(`msg_local_${modelCalls}`, agentTool.name)
         : discoverTools
           ? taskResponse(`msg_local_${modelCalls}`, 'ToolSearch')
-          : textResponse(`msg_local_${modelCalls}`, 'OK'),
+          : textResponse(
+              `msg_local_${modelCalls}`,
+              isGate ? 'REVIEW_DONE' : 'MAIN_DONE',
+            ),
   );
 });
 
@@ -222,15 +228,14 @@ let completed = false;
 let output = '';
 runner.stdout.on('data', (chunk) => {
   output = (output + chunk).slice(-8192);
-  if (!completed && output.includes('---NANOCLAW_OUTPUT_END---')) {
-    completed =
-      output.includes('"status":"success"') && output.includes('"result":"OK"');
+  if (!completed && hasMainResult(output)) {
+    completed = true;
     fs.writeFileSync('/workspace/ipc/input/_close', '');
   }
 });
 runner.stdin.end(
   JSON.stringify({
-    prompt: 'Reply with OK.',
+    prompt: 'Reply with MAIN_DONE after review.',
     groupFolder: 'test',
     chatJid: 'test',
     isMain: true,

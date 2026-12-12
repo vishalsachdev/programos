@@ -3759,21 +3759,20 @@ index e2dce1affabbcbdd2801e66bbc60224e564e5109..be7f049b7b953dc337c22eabe7134ca2
  
 diff --git a/scripts/foundry-compatibility-metadata.mjs b/scripts/foundry-compatibility-metadata.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..331d307620c9d3a4caf5a9515e06ac09f5e55452
+index 0000000000000000000000000000000000000000..68c44fb428db4dfdc5ca7e916efdd9ac6b77a184
 --- /dev/null
 +++ b/scripts/foundry-compatibility-metadata.mjs
-@@ -0,0 +1,25 @@
+@@ -0,0 +1,35 @@
 +/** Metadata only. The trace never passes request bodies or ordinary headers. */
 +export function validateTrace(requests) {
-+  if (
-+    !requests.some((r) => r.role === 'main') ||
-+    !requests.some((r) => r.role === 'reviewer')
-+  )
++  const main = requests.findIndex((r) => r.role === 'main');
++  const reviewer = requests.findIndex(
++    (r, i) => i > main && r.role === 'reviewer',
++  );
++  if (main < 0 || reviewer < 0)
 +    throw new Error('Missing main or reviewer request');
-+  if (requests.length < 3)
-+    throw new Error(
-+      `Expected main, reviewer and follow-up requests, got ${requests.length}`,
-+    );
++  if (!requests.some((r, i) => i > reviewer && r.role === 'main'))
++    throw new Error('Expected main, reviewer and follow-up requests in order');
 +  if (
 +    !requests.every(
 +      (request) =>
@@ -3788,12 +3787,23 @@ index 0000000000000000000000000000000000000000..331d307620c9d3a4caf5a9515e06ac09
 +    throw new Error('No request carried anthropic-beta');
 +  return requests;
 +}
++
++// The runner can emit several results. Never combine fields across frames.
++export function hasMainResult(output) {
++  for (const [, line] of output.matchAll(
++    /---NANOCLAW_OUTPUT_START---\n([^\n]+)\n---NANOCLAW_OUTPUT_END---/g,
++  )) {
++    const { status, result } = JSON.parse(line);
++    if (status === 'success' && result === 'MAIN_DONE') return true;
++  }
++  return false;
++}
 diff --git a/scripts/foundry-compatibility-metadata.test.mjs b/scripts/foundry-compatibility-metadata.test.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c114e9e7886e16662a647f66cbadf07b723f7004
+index 0000000000000000000000000000000000000000..4cee7f7713bfda5dc8b2bdcf5f9b055617e13c50
 --- /dev/null
 +++ b/scripts/foundry-compatibility-metadata.test.mjs
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,134 @@
 +import assert from 'node:assert/strict';
 +import test from 'node:test';
 +import { validateTrace } from './foundry-compatibility-metadata.mjs';
@@ -3897,12 +3907,43 @@ index 0000000000000000000000000000000000000000..c114e9e7886e16662a647f66cbadf07b
 +    assert.ok(!stdout.includes('/_t/'));
 +  },
 +);
++
++test('a title, extra reviewer or an early main request cannot replace the follow-up', () => {
++  for (const role of ['title', 'reviewer'])
++    assert.throws(
++      () => validateTrace([...recorded.slice(0, 2), { ...recorded[2], role }]),
++      /follow-up/,
++    );
++  assert.throws(
++    () => validateTrace([recorded[0], recorded[2], recorded[1]]),
++    /follow-up/,
++  );
++  assert.throws(
++    () => validateTrace([recorded[1], recorded[0], recorded[2]]),
++    /reviewer/,
++  );
++});
++
++test('only a complete successful main result closes the probe', async () => {
++  const { hasMainResult } =
++    await import('./foundry-compatibility-metadata.mjs');
++  const frame = (result, status = 'success') =>
++    '---NANOCLAW_OUTPUT_START---\n' +
++    JSON.stringify({ status, result }) +
++    '\n---NANOCLAW_OUTPUT_END---\n';
++  const reviewer = frame('REVIEW_DONE');
++  const main = frame('MAIN_DONE');
++  assert.equal(hasMainResult(reviewer + frame('OK')), false);
++  assert.equal(hasMainResult(reviewer + frame('MAIN_DONE', 'error')), false);
++  assert.equal(hasMainResult(reviewer + main.slice(0, -5)), false);
++  assert.equal(hasMainResult(reviewer + main), true);
++});
 diff --git a/scripts/foundry-compatibility-trace.mjs b/scripts/foundry-compatibility-trace.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..5b2a629a002b65881e8834236d4e5e33ff387088
+index 0000000000000000000000000000000000000000..975cd75fd35f2b56333eec8c8fe55a38d0ba5c5a
 --- /dev/null
 +++ b/scripts/foundry-compatibility-trace.mjs
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,262 @@
 +/**
 + * Runs only in container/foundry-compat.Dockerfile, under Docker --network
 + * none. The fake Foundry endpoint, credential proxy and locked runner share
@@ -3912,7 +3953,10 @@ index 0000000000000000000000000000000000000000..5b2a629a002b65881e8834236d4e5e33
 +import fs from 'node:fs';
 +import { randomBytes } from 'node:crypto';
 +import http from 'node:http';
-+import { validateTrace } from './foundry-compatibility-metadata.mjs';
++import {
++  hasMainResult,
++  validateTrace,
++} from './foundry-compatibility-metadata.mjs';
 +import {
 +  registerProxyCaller,
 +  revokeProxyCaller,
@@ -4052,7 +4096,10 @@ index 0000000000000000000000000000000000000000..5b2a629a002b65881e8834236d4e5e33
 +        ? taskResponse(`msg_local_${modelCalls}`, agentTool.name)
 +        : discoverTools
 +          ? taskResponse(`msg_local_${modelCalls}`, 'ToolSearch')
-+          : textResponse(`msg_local_${modelCalls}`, 'OK'),
++          : textResponse(
++              `msg_local_${modelCalls}`,
++              isGate ? 'REVIEW_DONE' : 'MAIN_DONE',
++            ),
 +  );
 +});
 +
@@ -4127,15 +4174,14 @@ index 0000000000000000000000000000000000000000..5b2a629a002b65881e8834236d4e5e33
 +let output = '';
 +runner.stdout.on('data', (chunk) => {
 +  output = (output + chunk).slice(-8192);
-+  if (!completed && output.includes('---NANOCLAW_OUTPUT_END---')) {
-+    completed =
-+      output.includes('"status":"success"') && output.includes('"result":"OK"');
++  if (!completed && hasMainResult(output)) {
++    completed = true;
 +    fs.writeFileSync('/workspace/ipc/input/_close', '');
 +  }
 +});
 +runner.stdin.end(
 +  JSON.stringify({
-+    prompt: 'Reply with OK.',
++    prompt: 'Reply with MAIN_DONE after review.',
 +    groupFolder: 'test',
 +    chatJid: 'test',
 +    isMain: true,

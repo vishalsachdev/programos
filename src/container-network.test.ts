@@ -52,6 +52,8 @@ vi.mock('fs', async () => {
         String(p).includes('WSLInterop') ? state.wsl : false,
       ),
       mkdirSync: vi.fn(),
+      rmSync: vi.fn(),
+      cpSync: vi.fn(),
       writeFileSync: vi.fn(),
       readFileSync: vi.fn(() => ''),
       readdirSync: vi.fn(() => []),

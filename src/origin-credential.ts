@@ -76,7 +76,7 @@ export function originCredentialProblem(
   // to the first "/"), so git would get all of it; refused on every scheme.
   const slash = m[2].indexOf('/');
   const authority = slash < 0 ? m[2] : m[2].slice(0, slash);
-  let userinfo = authority.includes('@')
+  const userinfo = authority.includes('@')
     ? authority.slice(0, authority.lastIndexOf('@'))
     : '';
   if (!userinfo && m[2].includes('@') && /:(?!\d+$)/.test(authority))

@@ -294,6 +294,7 @@ export function loadModelProviderConfig(): ModelProviderConfig {
     } catch (err) {
       throw new Error(
         `MODEL_PROVIDERS lists foundry, but its settings are incomplete: ${(err as Error).message}`,
+        { cause: err },
       );
     }
   }

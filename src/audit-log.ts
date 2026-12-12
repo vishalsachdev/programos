@@ -484,6 +484,20 @@ export function logAdminAlertTeams(args: {
   );
 }
 
+export function logAdminAlertTelegram(text: string): void {
+  appendAuditEntry(
+    [
+      `### ${localTimeHms(TIMEZONE)} — telegram — outbound`,
+      '**[ADMIN ALERT TELEGRAM]** Accepted',
+      '**Source:** admin-alert',
+      '',
+      text,
+      '',
+    ],
+    'admin-alert-telegram',
+  );
+}
+
 /** Cap on the embedded gate-verdict JSON in a gate-result entry. */
 const GATE_RESULT_JSON_CAP = 8000;
 

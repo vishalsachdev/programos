@@ -212,7 +212,35 @@ describe('admin alert route', () => {
         expect(telegram).toHaveBeenCalledOnce();
       }
       expect(mocks.fetch).not.toHaveBeenCalled();
-      expect(auditLog()).toBe('');
+      expect(auditLog().split('**[ADMIN ALERT TELEGRAM]**')).toHaveLength(2);
+      expect(auditLog()).toContain('**Source:** admin-alert');
+      expect(auditLog()).toContain('Disk is full');
+    });
+
+    it('records each accepted Telegram alert once across combined, orchestrator and startup routes', async () => {
+      setRoute('telegram,email');
+      await sendAdminAlert('Both routes', {
+        telegram: telegramReturning('sent'),
+      });
+      await sendAdminAlert('Email alone', {
+        telegram: telegramReturning('failed-transient'),
+      });
+      setRoute('telegram');
+      await createThrowingAdminAlerter(async () => {})('Owner channel');
+      await sendTestAdminAlerts({ telegram: telegramReturning('sent') });
+      await sendAdminAlert('Never delivered', {
+        telegram: async () => {
+          throw new Error('offline');
+        },
+      });
+      const entries = auditLog()
+        .split(/^### /m)
+        .filter((entry) => entry.includes('**[ADMIN ALERT TELEGRAM]**'));
+      expect(entries).toHaveLength(3);
+      expect(entries.join('')).toContain('Both routes');
+      expect(entries.join('')).toContain('Owner channel');
+      expect(entries.join('')).toContain('Test alert from');
+      expect(entries.join('')).not.toMatch(/Email alone|Never delivered/);
     });
 
     it('route email sends one mail to the operator and does not call Telegram', async () => {

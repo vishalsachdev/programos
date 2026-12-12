@@ -46,7 +46,11 @@ import { mirrorReplyCc } from '../reply-cc-mirror.js';
 import { getHttpRoute } from './http-routes.js';
 import { handleGithubPushRequest } from './github-push-events.js';
 import { handleResendWebhookRequest } from './resend-events.js';
-import { graphFailureAlert, recordGraphReport } from './graph-report.js';
+import {
+  alertGraphFailureOnce,
+  graphFailureAlert,
+  recordGraphReport,
+} from './graph-report.js';
 import { recordDeliveryEvent } from '../email-delivery-check.js';
 import { isBoxNotification, senderDomain } from './box-notifications.js';
 import {
@@ -868,13 +872,16 @@ registerChannel('webhook', (opts) => {
                 res.end();
                 return;
               }
-              const result = await alertAdmin(text);
+              const result = await alertGraphFailureOnce(
+                (body as { id: string }).id,
+                () => alertAdmin(text),
+              );
               if (result === 'failed-transient') {
                 res.writeHead(503);
                 res.end();
                 return;
               }
-              if (result !== 'sent')
+              if (result !== 'sent' && result !== 'already-sent')
                 logger.warn({ result }, 'Graph failure alert was not sent');
               res.writeHead(204);
               res.end();

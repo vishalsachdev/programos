@@ -358,13 +358,48 @@ describe.each(['Cloudflare', 'Graph'])('%s intake', (source) => {
       expect(text).toContain('too-large');
       expect(text).toContain(received);
 
-      // A transient alert failure asks the reader to send it again.
+      // The reader repeats an alert whose answer it lost or gave up on
+      // (30 seconds). The repeat is acknowledged and not sent again.
+      expect(
+        (await fail({ id: graphId, reason: 'too-large', received })).status,
+      ).toBe(204);
+      expect(mocks.telegramFetch).toHaveBeenCalledOnce();
+
+      // A transient alert failure asks the reader to send it again, and the
+      // next try does send.
+      const other = 'AAMkAGUwNjQ4ZjIxLTQ3Y2Y9BBB=';
       mocks.telegramFetch.mockResolvedValueOnce(
         new Response('', { status: 502 }),
       );
       expect(
-        (await fail({ id: graphId, reason: 'missing', received })).status,
+        (await fail({ id: other, reason: 'missing', received })).status,
       ).toBe(503);
+      expect(
+        (await fail({ id: other, reason: 'missing', received })).status,
+      ).toBe(204);
+      expect(mocks.telegramFetch).toHaveBeenCalledTimes(3);
+
+      // A repeat that arrives while the first send is still running waits
+      // for it and sends nothing.
+      const slow = 'AAMkAGUwNjQ4ZjIxLTQ3Y2Y9CCC=';
+      let finish = () => {};
+      mocks.telegramFetch.mockImplementationOnce(
+        () =>
+          new Promise<Response>((resolve) => {
+            finish = () => resolve(new Response('{}', { status: 200 }));
+          }),
+      );
+      const first = fail({ id: slow, reason: 'changed', received });
+      await vi.waitFor(() =>
+        expect(mocks.telegramFetch).toHaveBeenCalledTimes(4),
+      );
+      const second = fail({ id: slow, reason: 'changed', received });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      finish();
+      expect((await first).status).toBe(204);
+      expect((await second).status).toBe(204);
+      expect(mocks.telegramFetch).toHaveBeenCalledTimes(4);
+
       expect(onMessage).not.toHaveBeenCalled();
       expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
     });

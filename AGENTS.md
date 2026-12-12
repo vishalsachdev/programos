@@ -192,7 +192,7 @@ move up without starting again. "First start" means part 14.
     choice 6, option (b);
   - an inbound mail intake service (choice 5). The one in `inbound/` needs a
     Cloudflare account and a domain or subdomain that receives no other mail;
-  - a route for operator alerts (choice 4): a Telegram account, the operator's
+  - a route for operator alerts (choice 4, accepted alerts are logged): a Telegram account, the operator's
     mailbox, a Microsoft Teams channel where a workflow may be created, or more than one;
   - the names and addresses of the first colleagues, and who approves for each
     (choice 10);
@@ -444,7 +444,7 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   agent tells one person, the operator. You choose how.
 - *Options:* Telegram; email to the operator's own mailbox; a Microsoft Teams
   channel, through a Workflows webhook; any mix of these, joined by commas.
-- *Code default:* Telegram. With no bot token, alerts are not delivered.
+- *Code default:* Telegram. With no bot token, alerts are not delivered. Each accepted Telegram alert appends its text to the audit log.
 - *First pilot:* Telegram if the operator will use it (it is the route tested in
   production), with email added as a second route. Email alone works without a
   Telegram account, but it has limits ("Safety items") and has not been sent
@@ -1048,8 +1048,8 @@ and say so.
 - **Gate coverage and audit coverage differ.** Scheduled and direct chat sends pass the
   delivery gate but get no audit entry and no durable retry. Notices sent by
   `pingAdminViaTelegram` and web chat's timeout reply skip the gate too. Operator
-  alerts sent by email pass the gate and are logged; the same alerts on Telegram are
-  not logged. `SPEC.md` sections 6 and 11 have the full list.
+  alerts sent by email pass the gate and are logged. Accepted Telegram alerts
+  are logged too, including their text. `SPEC.md` sections 6 and 11 have the full list.
 - **Use Telegram with one chat only.** The Telegram handler keeps a single reply
   destination: the chat that wrote most recently (`replyTargets` in
   `src/channels/telegram.ts`). With two chats, a reply meant for one can go to the

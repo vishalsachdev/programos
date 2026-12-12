@@ -19,6 +19,25 @@ function touch(file: string, whenMs: number): void {
 }
 
 describe('runnerSourceNeedsCopy', () => {
+  it.each(['edit', 'hard link', 'symlink', 'extra link'])(
+    'refreshes a newer cache after tampering (%s)',
+    (kind) => {
+      const src = tree({ 'index.ts': 'a' });
+      const cache = tree({ 'index.ts': 'a' });
+      const file = path.join(cache, 'index.ts');
+      if (kind === 'edit') fs.writeFileSync(file, 'modified');
+      if (kind === 'hard link') fs.linkSync(file, path.join(tree({}), 'alias'));
+      if (kind === 'symlink') {
+        fs.unlinkSync(file);
+        fs.symlinkSync(path.join(src, 'index.ts'), file);
+      }
+      if (kind === 'extra link')
+        fs.symlinkSync(file, path.join(cache, 'extra.ts'));
+      touch(file, Date.now() + 10_000);
+      expect(runnerSourceNeedsCopy(src, cache, false)).toBe(true);
+    },
+  );
+
   it('copies when the cache is missing', () => {
     const src = tree({ 'index.ts': 'a' });
     expect(runnerSourceNeedsCopy(src, path.join(src, 'nope'), false)).toBe(

@@ -191,7 +191,9 @@ move up without starting again. "First start" means part 14.
     records. To send as an address on the institution's own mail domain, see
     choice 6, option (b);
   - an inbound mail intake service (choice 5). The one in `inbound/` needs a
-    Cloudflare account and a domain or subdomain that receives no other mail;
+    Cloudflare account and a domain or subdomain that receives no other mail.
+    An alternative for a shared Microsoft 365 Inbox is the separate Graph
+    reader (administrator approval required, local tests only);
   - a route for operator alerts (choice 4, accepted alerts are logged): a Telegram account, the operator's
     mailbox, a Microsoft Teams channel where a workflow may be created, or more than one;
   - the names and addresses of the first colleagues, and who approves for each
@@ -266,9 +268,10 @@ the person. The pilot is not done until every line is ticked or has a written re
   - institutional mail. With the worker in `inbound/`, the mail administrators add
     a forwarding rule or alias from an institutional address to the worker's
     address (`inbound/README.md`, step 1). Forwarded mail needs the forwarder
-    settings of choice 19 before its senders can be confirmed. If mail must stay inside the
-    institution's own mail system, you must write the intake service
-    (`docs/setup-reference.md`, "Inbound mail");
+    settings of choice 19 before its senders can be confirmed. For Microsoft 365
+    the [Graph reader](./docs/graph-intake.md) avoids forwarding. The program
+    repo still gets mail copies, so verify that destination separately. If
+    neither route is approved, stop and discuss a custom service;
   - the knowledge-base repo on the institution's git host if it has one, such as
     a university-managed organisation on github.com (choice 7). If that host gives the agent an HTTPS
     token and not an SSH key, and other people have accounts on the agent's
@@ -483,8 +486,9 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 **5. Inbound mail intake**
 - *Plain words:* the ProgramOS agent does not receive mail itself. A small separate service
   receives each message, files a copy in the knowledge-base repo, and tells the agent.
-- *Options:* (a) the worker in `inbound/`, which runs at Cloudflare; (b) a
-  service you write for your own mail provider.
+- *Options:* (a) Cloudflare Email Routing, (b) a custom service, or (c)
+  Microsoft Graph, which reads a shared Microsoft 365 Inbox directly. The
+  reader in `inbound/graph/` has local tests only. It does not send mail.
 - *Code default:* none. Without an intake service there is no email channel.
 - *First pilot:* the worker in `inbound/`, on a domain or subdomain that receives
   no other mail. It has never run against live services: plan a real test.
@@ -493,6 +497,21 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   an institutional address, a forwarding rule from the mail administrators.
 - *Settings:* `WEBHOOK_SECRET`, `INTAKE_GIT_AUTHOR_EMAIL` (.env). The worker's own
   settings are in `inbound/wrangler.toml`.
+- *Graph:* ASK which mailbox and what start time the operator approves.
+  Include mail received from that instant, even during setup. Older mail
+  must never be filed or start approvals. Ask IT to scope read access to the
+  one mailbox. The separate reader needs its own private recovery directory,
+  a public HTTPS notification address and a dedicated secret. It stores IDs
+  and refetches mail on retry. Keep mail in the Inbox until processed.
+  Use an Azure managed identity where available or a certificate elsewhere.
+  Never use an application password. ASK before registering a subscription.
+- *Graph settings:* `GRAPH_TENANT_ID`, `GRAPH_MAILBOX_ID`, `GRAPH_START_AT`,
+  `GRAPH_MANAGED_IDENTITY`, `GRAPH_CLIENT_ID`, `GRAPH_CERTIFICATE_PATH`,
+  `GRAPH_CLIENT_STATE`, `GRAPH_NOTIFICATION_URL`, `GRAPH_STATE_DIR`,
+  `GITHUB_REPO`, `GITHUB_TOKEN`, `HOST_WEBHOOK_URL`, `WEBHOOK_SECRET` and
+  `INTAKE_GIT_AUTHOR_EMAIL` in the reader process. With managed identity,
+  both services need `GRAPH_MANAGED_IDENTITY=1` and `CONTAINER_NETWORK=restricted`.
+  See `docs/graph-intake.md` and, at Illinois, `docs/illinois/microsoft-path.md`.
 - *Detail:* part 12; `inbound/README.md`; `docs/setup-reference.md`, "Inbound mail".
   Illinois track: `docs/illinois/email-quickstart.md` (a unit mailbox that
   redirects to the agent's domain).
@@ -514,6 +533,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     against a local test server only, never against a real mail system.
   - Another service needs code. Sending through Microsoft Graph is not
     implemented (issue 67).
+- *Graph reader exception:* a structured failure matching a retained send
+  can leave an audit entry. It provides no provider confirmation or alert.
 - *What option (b) loses:* no bounce or complaint reports and no
   "unconfirmed after 12 hours" report. A bounce arrives as mail in the sending
   mailbox, the agent ignores it, and nobody is alerted: a person must read that
@@ -742,6 +763,9 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     unless `WEBHOOK_HOST=127.0.0.1` is set, and the host logs a warning at each
     start while it is not. Set it (choice 8).
   - Whatever the agent puts in a model request goes to the model provider.
+  - **Graph managed identity requires a restricted network.** The host
+    refuses open networking with `GRAPH_MANAGED_IDENTITY=1` even without
+    Foundry. Set the flag in both services and check metadata isolation.
   - **Foundry managed identity requires a restricted network.** On an open
     network a container could obtain the VM's token from its metadata service.
     The host refuses to start if the agent or the enabled reply sensor
@@ -831,6 +855,9 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   `src/env.ts`, `src/delivery-state.ts`, `src/origin-credential.ts`.
 
 **19. Sender authentication for inbound mail**
+- Graph intake reports no trusted result. With enforcement and the default
+  block policy it will not admit ordinary mail. Do not weaken the check.
+  The platform and forwarder setup below applies to the Cloudflare worker.
 - *Plain words:* the email allowlist looks at the "From" line of a message, and
   anyone can type any name there, the way anyone can write a false return address
   on an envelope. Mail servers can check whether a message really came from the
@@ -970,6 +997,7 @@ and say so.
 | Feature | Status | Needs |
 |---|---|---|
 | Email questions and status updates | In production in K-ai | **An inbound mail intake service** (see "Inbound mail"), outbound provider key, allowlist file in the program repo |
+| Microsoft Graph reader (`inbound/graph/`) | Local stand-ins only, no live tenant | One shared Inbox, scoped read permission, agreed start, private state and its own notification address |
 | Inbound mail intake worker (`inbound/`) | **New; never run against live services.** Not the worker K-ai uses | A domain on Cloudflare Email Routing, a GitHub token for the program repo, the webhook secret |
 | Delivery gate and audit log | In production in K-ai | Nothing extra |
 | Reminders and scheduled outreach | In production in K-ai | A reminder registry (`docs/reminder-registry.md` is the template); ASK before any schedule goes live |
@@ -1153,9 +1181,15 @@ the user these four things before they choose it:
   `INTAKE_GIT_AUTHOR_EMAIL` (`.env`). With a different address on one side,
   plain questions still work but routed approvals are held.
 
-ASK which mail provider the user has. If it is not Cloudflare, or the user's
-institution requires mail to stay inside its own mail system, you must write the
-service: read the contract, then the handler in `src/channels/webhook.ts` (search for
+ASK which mail provider the user has. For a Microsoft 365 shared Inbox,
+follow [Graph intake](./docs/graph-intake.md). Explain that the reader
+checks each notice against the subscription, tenant and secret. A notice
+only prompts an Inbox check. There is no independent sender authentication
+result, so the existing unknown-sender policy applies. A structured failure
+matching a retained send is logged as an unverified delivery problem and
+never given to the agent. No live tenant was tested.
+
+For another service, read the contract, then the handler in `src/channels/webhook.ts` (search for
 `Missing filename or subject`) and `src/cc-context.ts`, check the service's git
 author against `src/governance-protection.ts`, and use `inbound/` and its fixtures
 as the worked example. `src/channels/webhook-inbound-intake.test.ts` runs those

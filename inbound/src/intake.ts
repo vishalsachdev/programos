@@ -59,7 +59,7 @@ function errorText(err: unknown): string {
   return (err instanceof Error ? err.message : String(err)).slice(0, 300);
 }
 
-async function commit(
+export async function commit(
   settings: Settings,
   raw: Uint8Array,
   envelope: Envelope,

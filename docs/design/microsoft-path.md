@@ -1,6 +1,6 @@
 # Running ProgramOS on Microsoft services
 
-> **Design note, not implemented.** This page decides a path; it adds no code. Written 2026-11-20 for issue 18. Every Microsoft fact below comes from a public page fetched on 2026-11-20, linked where it is used. These products change often: check each page again before you act on it.
+> **Design note with partial implementation.** The [Graph reader](../graph-intake.md) has local tests only. This page decides a path; it adds no code. Written 2026-11-20 for issue 18. Every Microsoft fact below comes from a public page fetched on 2026-11-20, linked where it is used. These products change often: check each page again before you act on it.
 
 Nothing here states any institution's policy. What one university's tenant allows is in [`../illinois/microsoft-path.md`](../illinois/microsoft-path.md), as open questions.
 
@@ -71,10 +71,10 @@ As shipped, the agent reaches the model with a Claude subscription token or an A
 **What would have to be built.**
 
 - A Graph sender: a second outbound provider behind the same outbox, gate and audit calls (issue 67; issue 9 offered it as option a). Permission: `Mail.Send`, scoped to the ProgramOS agent's shared mailbox by RBAC for Applications.
-- Bounce reporting for that sender. Graph has no equivalent of the Resend events webhook in the pages read: a bounce returns as a non-delivery report into the mailbox. Without parsing those, "delivery events" leave the audit log for this provider.
-- A Graph intake: subscribe to the shared mailbox's inbox (or poll with delta), fetch each new message's MIME, commit the Markdown copy and the `.eml` as the intake author, then POST the existing webhook. Permission: `Mail.Read` (or `Mail.ReadWrite` to move handled mail), scoped the same way. The intake must not send replies or run in the agent container. Issue 57.
+- Confirm that the future sender preserves the Message-ID for bounce reporting. Graph has no equivalent of the Resend events webhook in the pages read: a bounce returns as a non-delivery report into the mailbox. Without parsing those, "delivery events" leave the audit log for this provider.
+- Live verification of [Graph intake](../graph-intake.md) and its non-delivery report handling. The separate reader uses scoped `Mail.Read`, leaves messages in place and correlates reports against the host outbox. No live tenant tested.
 
-**Guarantees.** All kept if both pieces keep the contract: the allowlist still reads `From` from the committed original, routed approvals still compare against the intake-authored `.eml`, and the gate and outbox are unchanged. Lost unless built: bounce events in the audit log. New risk: one app registration that can read and send as the agent's mailbox. If the RBAC scope is missing, or an unscoped Entra grant is left beside it, that app can read and send as every mailbox in the tenant.
+**Guarantees.** All kept if both pieces keep the contract: the allowlist still reads `From` from the committed original, routed approvals still compare against the intake-authored `.eml`, and the gate and outbox are unchanged. Only correlated failure reports reach the audit log through the reader. New risk: one app registration that can read and send as the agent's mailbox. If the RBAC scope is missing, or an unscoped Entra grant is left beside it, that app can read and send as every mailbox in the tenant.
 
 **UNKNOWN.** Whether the tenant allows an application-permission app registration for mail at all, scoped or not, and who approves it: the institution's Microsoft 365 tenant administrators (identity and Exchange). Whether a shared mailbox for the agent can be created for the unit: the institution's mail administrators. Throttling numbers for sendMail: not on the pages read.
 

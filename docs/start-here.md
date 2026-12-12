@@ -59,7 +59,7 @@ For a **Pilot**, also:
 - a small server that is always on, from a cloud provider or your institution (check the provider's current pricing);
 - an account with the mail delivery service the agent uses to send, Resend (check its current pricing), and a domain you control to send from. The agent can instead send through a mail server that accepts a login (SMTP), which is the way to use an address on your institution's own domain if its mail administrators allow that; this second way is new and has not run against a real mail server;
 - a mail address for the agent, on an internet domain where you, or your IT office for you, can add settings (DNS records);
-- a way to receive mail for that address. The one in this repo uses a Cloudflare account;
+- a way to receive mail for that address. Choose Cloudflare or, with administrator approval, the [Microsoft 365 shared mailbox reader](./graph-intake.md). Both have only local tests;
 - the names and addresses of the first colleagues, and who approves requests for each;
 - a decision on who the operator is: the one person who looks after the agent and gets its alerts;
 - **where your institution requires it, an answer from your IT or data office** on which AI service and which mail services your team's mail may reach. Ask early; it is often the slowest step. [`data-handling.md`](./data-handling.md) is the page to take to them.

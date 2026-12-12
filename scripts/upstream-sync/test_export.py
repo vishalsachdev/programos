@@ -41,7 +41,7 @@ class OwnedTest(unittest.TestCase):
                   'docs/general/README.md', 'docs/cloud-vm.md', 'docs/costs.md',
                   'docs/illinois/README.md', 'docs/illinois/email-quickstart.md',
                   'docs/teams-alerts.md', 'docs/illinois/teams-alerts.md',
-                  'inbound/src/index.ts', 'inbound/package.json'):
+                  'docs/graph-intake.md', 'inbound/src/index.ts', 'inbound/package.json'):
             self.assertTrue(export.owned(p), p)
 
     def test_exported_paths(self):

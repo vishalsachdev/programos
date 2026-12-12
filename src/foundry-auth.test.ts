@@ -155,3 +155,100 @@ describe('Foundry Entra authentication', () => {
     },
   );
 });
+
+it('keeps Graph tokens separate from Foundry for the same managed identity', async () => {
+  const { graphBearerToken } = await import('./foundry-auth.js');
+  const mock = vi.fn(async (url: URL) =>
+    Response.json({
+      access_token:
+        url.searchParams.get('resource') === 'https://graph.microsoft.com'
+          ? 'graph'
+          : 'foundry',
+      expires_in: 3600,
+    }),
+  );
+  vi.stubGlobal('fetch', mock);
+  try {
+    resetFoundryAuthForTests();
+    const auth = { mode: 'entra', managedIdentity: true } as const;
+    expect(await foundryBearerToken(auth)).toBe('foundry');
+    expect(await graphBearerToken(auth)).toBe('graph');
+    expect(mock).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+    resetFoundryAuthForTests();
+  }
+});
+
+it('signs a Graph certificate assertion without sending an application password', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const { graphBearerToken } = await import('./foundry-auth.js');
+  const dir = fs.mkdtempSync(os.tmpdir() + '/graph-cert-');
+  try {
+    const file = dir + '/test.pem';
+    // Ephemeral test key and self-signed certificate, never registered.
+    execFileSync(
+      'openssl',
+      [
+        'req',
+        '-x509',
+        '-nodes',
+        '-newkey',
+        'rsa:2048',
+        '-keyout',
+        dir + '/key',
+        '-out',
+        file,
+        '-subj',
+        '/CN=example.invalid',
+        '-days',
+        '1',
+      ],
+      { stdio: 'ignore' },
+    );
+    fs.appendFileSync(file, fs.readFileSync(dir + '/key'));
+    const mock = vi
+      .fn()
+      .mockResolvedValue(
+        Response.json({ access_token: 'graph-only', expires_in: 3600 }),
+      );
+    vi.stubGlobal('fetch', mock);
+    expect(
+      await graphBearerToken({
+        managedIdentity: false,
+        tenantId: 'tenant',
+        clientId: 'client',
+        clientCertificatePath: file,
+      }),
+    ).toBe('graph-only');
+    const [url, init] = mock.mock.calls[0];
+    expect(url).toBe(
+      'https://login.microsoftonline.com/tenant/oauth2/v2.0/token',
+    );
+    expect(init.body.get('scope')).toBe('https://graph.microsoft.com/.default');
+    expect(init.body.has('client_secret')).toBe(false);
+    const assertion = init.body.get('client_assertion').split('.');
+    expect(
+      JSON.parse(Buffer.from(assertion[1], 'base64url').toString()),
+    ).toMatchObject({ aud: url, iss: 'client', sub: 'client' });
+    const { verify, constants } = await import('node:crypto');
+    expect(
+      verify(
+        'sha256',
+        Buffer.from(assertion.slice(0, 2).join('.')),
+        {
+          key: fs.readFileSync(file),
+          padding: constants.RSA_PKCS1_PSS_PADDING,
+          saltLength: 32,
+        },
+        Buffer.from(assertion[2], 'base64url'),
+      ),
+    ).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+    resetFoundryAuthForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

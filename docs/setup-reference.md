@@ -107,6 +107,23 @@ The caps count in memory and reset when the process restarts. They apply to emai
 | `GITHUB_PUSH_WEBHOOK_SECRET` | .env, then process | `/api/github-push` answers 503 | Secret of the push webhook on the program repo | 7, 13 |
 | `CHECKOUT_OWNER_UID`, `CHECKOUT_OWNER_GID`, `CHECKOUT_OWNER_HOME` | process | `1000`, `1000`, `/home/ubuntu` | Used only when the host process runs as root: host git and file operations in the program repo run as this user. The supported recipe does not run as root | 8 |
 
+### Graph reader
+
+Optional separate process, off until started. No live tenant tested. Supply reader keys in its private service environment. Use the [setup and recovery instructions](./graph-intake.md) before enabling this route.
+
+| Key | Read from | When nothing is set | Meaning | Choice |
+|---|---|---|---|---|
+| `GRAPH_TENANT_ID`, `GRAPH_MAILBOX_ID` | reader process | Required | Directory and shared mailbox object IDs (GUIDs) | 5 |
+| `GRAPH_START_AT` | reader process | Required | Inclusive UTC receipt cutoff with Z, up to milliseconds. Fixed in state at initialization | 5 |
+| `GRAPH_MANAGED_IDENTITY` | reader process and host process or host .env | Required by reader, off on host | `1` for Azure VM identity with `CONTAINER_NETWORK=restricted` in both services. `0` for a certificate | 5, 17 |
+| `GRAPH_CLIENT_ID`, `GRAPH_CERTIFICATE_PATH` | reader process | Both required for certificate | Application GUID and absolute PEM path. With managed identity only the optional user-assigned client ID applies | 5 |
+| `GRAPH_NOTIFICATION_URL`, `GRAPH_CLIENT_STATE` | reader process | Required | Public HTTPS URL ending in `/graph-intake/notifications` and a dedicated random 32-byte secret in hex | 5 |
+| `GRAPH_STATE_DIR` | reader process | Required | Absolute path to an existing private directory (0700), outside all mounts | 5 |
+| `GITHUB_REPO`, `GITHUB_TOKEN` | reader process | Required | Private owner/name on github.com, branch main, and a token limited to Contents read/write there | 5, 7 |
+| `HOST_WEBHOOK_URL`, `WEBHOOK_SECRET`, `INTAKE_GIT_AUTHOR_EMAIL` | reader process | Required | HTTPS root of the existing host, its bearer secret and matching intake author | 5 |
+
+The reader never asserts sender authentication. A multipart failure report goes only to `/graph-intake/ndr` behind the existing bearer check, with the returned Message-ID. Only a matching sent outbox record can produce an audit event. This supplies no SMTP provider confirmation or alert.
+
 ### The agent container: network and web tools
 
 | Key | Read from | When nothing is set | Meaning | Choice |
@@ -142,7 +159,7 @@ Two files are not in `.env`: `~/.config/nanoclaw/mount-allowlist.json` (which fo
 
 ## Inbound mail: the contract
 
-The host does not receive mail itself. A separate intake service does. `inbound/` holds one, a Cloudflare Email Worker; `AGENTS.md`, part 12, says what to tell the user about it. Any intake service must do the following for each inbound message:
+The host does not receive mail itself. A separate intake service does. `inbound/` offers a Cloudflare Email Worker and the [Microsoft Graph reader](./graph-intake.md); `AGENTS.md`, part 12, says what to tell the user about it. Any intake service must do the following for each inbound message:
 
 1. Write the message as a Markdown file into the program repo's email inbox folder,
    commit and push it. The agent reads that committed file; the webhook does not
@@ -244,7 +261,7 @@ How the server's answers are treated:
 
 What you lose compared with the default provider:
 
-- **No bounce or complaint reports.** There is no events webhook. A bounce comes back later as a mail to the sending mailbox (or to `SMTP_ENVELOPE_FROM`). The ProgramOS agent does not read it: if the intake service forwards it, the loop check drops it (`src/email-loop-detection.ts`), so it starts no work and gets no reply. Nobody is alerted. A person must read the sending mailbox for bounces. Issue 68 tracks processing them.
+- **No provider bounce or complaint reports.** The separate Graph reader can audit a matching mailbox failure as described above. There is no events webhook. A bounce comes back later as a mail to the sending mailbox (or to `SMTP_ENVELOPE_FROM`). The ProgramOS agent does not read it: if the intake service forwards it, the loop check drops it (`src/email-loop-detection.ts`), so it starts no work and gets no reply. Nobody is alerted. A person must read the sending mailbox for bounces. Issue 68 tracks processing them.
 - **No "unconfirmed after 12 hours" report.** The delivery check (`src/email-delivery-check.ts`) depends on the events webhook, so SMTP sends are not registered with it.
 - **No idempotency key.** See "outcome unknown" above. Each delivery keeps one `Message-ID` across retries, which lets many mail systems drop a duplicate; do not rely on it.
 - The audit entry's `Resend ID` field holds `smtp-` and 32 hex characters (a hash of the delivery id), not an id the server gave.

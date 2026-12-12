@@ -544,7 +544,7 @@
         </div>
         <p class="more">
           <strong>What runs there:</strong> K-ai runs email and Telegram.
-          <strong>Not yet run live:</strong> the mail intake service in this repository, Claude through Microsoft
+          <strong>Not yet run live:</strong> both mail intake services in this repository, Claude through Microsoft
           Foundry (tested with stand-in servers only), sending through an institution's mail server by SMTP, and a
           machine on Azure. The list is in
           <a href="https://github.com/vishalsachdev/programos/blob/main/SPEC.md#11-where-the-guarantees-stop">SPEC.md, section 11</a>.
@@ -602,7 +602,7 @@
             <li>On email the allowlist is matched on the From header, which a sender can forge. By default the host only records whether named mail servers confirmed the sender; it can be set to drop mail they did not confirm. Never run against live mail.</li>
             <li>Use Telegram with one chat only. With two or more chats, a reply can go to the wrong chat.</li>
             <li>Sender caps apply to email only, and they reset when the process restarts.</li>
-            <li>Email needs a separate intake service. The one in the repository is new and has not run against live services.</li>
+            <li>Email needs a separate intake service. The Cloudflare worker and Microsoft 365 shared Inbox reader have only been tested locally.</li>
           </ul>
           <p>
             The full list is in

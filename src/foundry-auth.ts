@@ -1,5 +1,5 @@
 /**
- * Host-side credentials for Claude on Microsoft Foundry.
+ * Host-side credentials for Microsoft Foundry and Graph intake.
  *
  * Containers receive the same placeholder in either Foundry authentication
  * mode. This module runs only in the host process and caches Entra access
@@ -34,12 +34,14 @@ interface CachedToken {
 const cached = new Map<string, CachedToken>();
 const pending = new Map<string, Promise<string>>();
 
-const SCOPE = 'https://ai.azure.com/.default';
+type Audience = 'https://ai.azure.com' | 'https://graph.microsoft.com';
 const IMDS = 'http://169.254.169.254/metadata/identity/oauth2/token';
 const TOKEN_TIMEOUT_MS = 10_000;
 
-function cacheKey(auth: FoundryAuth): string {
-  return createHash('sha256').update(JSON.stringify(auth)).digest('hex');
+function cacheKey(auth: FoundryAuth, audience: Audience): string {
+  return createHash('sha256')
+    .update(JSON.stringify([audience, auth]))
+    .digest('hex');
 }
 
 async function tokenFetch(
@@ -85,10 +87,11 @@ async function responseToken(response: Response, key: string): Promise<string> {
 async function managedIdentityToken(
   auth: Extract<FoundryAuth, { mode: 'entra' }>,
   key: string,
+  audience: Audience,
 ): Promise<string> {
   const url = new URL(IMDS);
   url.searchParams.set('api-version', '2018-02-01');
-  url.searchParams.set('resource', 'https://ai.azure.com');
+  url.searchParams.set('resource', audience);
   if (auth.clientId) url.searchParams.set('client_id', auth.clientId);
   return tokenFetch(
     url,
@@ -100,6 +103,7 @@ async function managedIdentityToken(
 async function clientCredentialToken(
   auth: Extract<FoundryAuth, { mode: 'entra' }>,
   key: string,
+  audience: Audience,
 ): Promise<string> {
   if (
     !auth.tenantId ||
@@ -112,7 +116,7 @@ async function clientCredentialToken(
   const body = new URLSearchParams({
     client_id: auth.clientId,
     grant_type: 'client_credentials',
-    scope: SCOPE,
+    scope: audience + '/.default',
   });
   if (auth.clientSecret) body.set('client_secret', auth.clientSecret);
   else {
@@ -172,7 +176,41 @@ async function clientCredentialToken(
 /** Get the host-only value for a Foundry Authorization: Bearer header. */
 export async function foundryBearerToken(auth: FoundryAuth): Promise<string> {
   if (auth.mode === 'api-key') return auth.apiKey;
-  const key = cacheKey(auth);
+  return entraToken(auth, 'https://ai.azure.com');
+}
+
+export type GraphAuth =
+  | { managedIdentity: true; clientId?: string }
+  | {
+      managedIdentity: false;
+      tenantId: string;
+      clientId: string;
+      clientCertificatePath: string;
+    };
+
+export function graphBearerToken(auth: GraphAuth): Promise<string> {
+  // Explicit projection: a password is never passed through, even from JS.
+  return entraToken(
+    {
+      mode: 'entra',
+      managedIdentity: auth.managedIdentity,
+      clientId: auth.clientId,
+      ...(!auth.managedIdentity
+        ? {
+            tenantId: auth.tenantId,
+            clientCertificatePath: auth.clientCertificatePath,
+          }
+        : {}),
+    },
+    'https://graph.microsoft.com',
+  );
+}
+
+async function entraToken(
+  auth: Extract<FoundryAuth, { mode: 'entra' }>,
+  audience: Audience,
+): Promise<string> {
+  const key = cacheKey(auth, audience);
   const cachedToken = cached.get(key);
   if (cachedToken && cachedToken.expiresAt - Date.now() > 60_000)
     return cachedToken.value;
@@ -180,8 +218,8 @@ export async function foundryBearerToken(auth: FoundryAuth): Promise<string> {
     pending.set(
       key,
       (auth.managedIdentity
-        ? managedIdentityToken(auth, key)
-        : clientCredentialToken(auth, key)
+        ? managedIdentityToken(auth, key, audience)
+        : clientCredentialToken(auth, key, audience)
       ).finally(() => {
         pending.delete(key);
       }),
@@ -189,7 +227,7 @@ export async function foundryBearerToken(auth: FoundryAuth): Promise<string> {
   }
   // Discard upstream errors, which can contain credentials or response text.
   return pending.get(key)!.catch(() => {
-    logger.warn('Foundry Entra token request failed');
+    logger.warn({ audience }, 'Entra token request failed');
     throw new Error('Entra token request failed');
   });
 }

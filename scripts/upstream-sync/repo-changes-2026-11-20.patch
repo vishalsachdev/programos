@@ -9005,6 +9005,57 @@ index dcfc99a3aae04f554770670008896535f14bff02..4af2c462e080e16e66490782ef11abdd
      );
    } catch (err) {
      alertFailures.push(err);
+diff --git a/src/channels/graph-report.ts b/src/channels/graph-report.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..9694841326b2850f59d25f415ad8309fa92c2645
+--- /dev/null
++++ b/src/channels/graph-report.ts
+@@ -0,0 +1,45 @@
++import type { logDeliveryProblem } from '../audit-log.js';
++import { getDatabase } from '../db.js';
++import { outboundMessageId } from '../outbound-message-id.js';
++
++// A DSN is mail, not a signed provider event. Record the claim against
++// a real send, without changing provider status or authorizing any action.
++// Use the outbox's existing lifetime. No extra copy of recipient data.
++export function recordGraphReport(
++  messageId: unknown,
++  audit: typeof logDeliveryProblem,
++): number {
++  if (
++    typeof messageId !== 'string' ||
++    !/^<outreach-[0-9a-f]{32}@[a-z0-9.-]+>$/.test(messageId)
++  )
++    return 204;
++  const rows = getDatabase()
++    .prepare(
++      "SELECT delivery_id,status,result_json FROM outbound_email_outbox WHERE status IN ('sent','claimed')",
++    )
++    .iterate() as Iterable<{
++    delivery_id: string;
++    status: string;
++    result_json: string;
++  }>;
++  for (const row of rows) {
++    if (outboundMessageId(row.delivery_id) !== messageId) continue;
++    if (row.status === 'claimed') return 503;
++    const result = JSON.parse(row.result_json);
++    if (
++      result?.status !== 'sent' ||
++      typeof result.resendId !== 'string' ||
++      !result.resendId
++    )
++      continue;
++    const outcome = audit({
++      type: 'graph-ndr',
++      resendId: result.resendId,
++      reason:
++        'Mailbox reported non-delivery for ' + messageId + ' (unverified)',
++    });
++    return outcome === 'write-failed' ? 503 : 200;
++  }
++  return 204;
++}
 diff --git a/src/channels/web-chat-auth.test.ts b/src/channels/web-chat-auth.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..de46ba45fcac8df347383eb038534e45c24999fb
@@ -10432,10 +10483,10 @@ index 0000000000000000000000000000000000000000..b12627d0ad57eee271a3e297701d6097
 +});
 diff --git a/src/channels/webhook-inbound-intake.test.ts b/src/channels/webhook-inbound-intake.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf34063179f937
+index 0000000000000000000000000000000000000000..2de43b33ab445c155434e8e386c25efa0207b1b6
 --- /dev/null
 +++ b/src/channels/webhook-inbound-intake.test.ts
-@@ -0,0 +1,435 @@
+@@ -0,0 +1,492 @@
 +import crypto from 'crypto';
 +import { execFileSync } from 'child_process';
 +import fs from 'fs';
@@ -10517,9 +10568,11 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +});
 +
 +import './webhook.js';
++import * as readers from '../repo-reader.js';
 +import { connectOnFreePort } from '../test-support/webhook-test-port.js';
 +import { flushAuditLog } from '../audit-log.js';
 +import {
++  getDatabase,
 +  _closeDatabase,
 +  _initTestDatabase,
 +  getRoutedApprovalEvidence,
@@ -10536,6 +10589,7 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +}
 +
 +interface WorkerPayload {
++  auth: { envelope_from_domain: string };
 +  filename: string;
 +  subject: string;
 +  from: string;
@@ -10565,7 +10619,7 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +const upstream = path.join(hoisted.dir, 'upstream');
 +
 +/** Both files in one commit by the intake author: what the worker does. */
-+function commitAsWorker(
++function commitFixture(
 +  name: string,
 +  authorEmail = contract.gitAuthorEmail,
 +): WorkerPayload {
@@ -10630,7 +10684,14 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +  return post('/api/github-push', body, { 'x-hub-signature-256': sig });
 +}
 +
-+describe('mail filed by the intake worker in inbound/', () => {
++describe.each(['Cloudflare', 'Graph'])('%s intake', (source) => {
++  function commitAsWorker(name: string) {
++    const payload = commitFixture(name);
++    // inbound/test/graph.test.ts checks the exact same bytes and payload,
++    // except Graph has no independent SMTP envelope domain to report.
++    if (source === 'Graph') payload.auth.envelope_from_domain = '';
++    return payload;
++  }
 +  const onMessage = vi.fn();
 +  let checkout: string;
 +  let disconnect: (() => Promise<void>) | undefined;
@@ -10669,6 +10730,11 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +      process.env.PROGRAM_READ_MIRROR!,
 +    ]);
 +
++    // The second transport starts with a fresh mirror at the same path.
++    _initTestDatabase();
++    const reader = new readers.RepoReader(process.env.PROGRAM_READ_MIRROR!);
++    expect(reader.init()).toBe(true);
++    vi.spyOn(readers, 'getRepoReader').mockReturnValue(reader);
 +    vi.stubGlobal('fetch', mocks.telegramFetch);
 +    const channel = getChannelFactory('webhook')?.({
 +      onMessage,
@@ -10699,9 +10765,51 @@ index 0000000000000000000000000000000000000000..8b894437d03f25938660488bbcdf3406
 +
 +  afterAll(async () => {
 +    await disconnect?.();
++    vi.restoreAllMocks();
 +    vi.unstubAllGlobals();
 +    fs.rmSync(hoisted.dir, { recursive: true, force: true });
 +  });
++
++  if (source === 'Graph')
++    it('records only reports tied to an actual send, behind the existing secret, without agent dispatch', async () => {
++      const id =
++        '<outreach-' +
++        crypto
++          .createHash('sha256')
++          .update('example-send')
++          .digest('hex')
++          .slice(0, 32) +
++        '@example.org>';
++      const report = (messageId: string, secret = 'test-secret') =>
++        post('/graph-intake/ndr', JSON.stringify({ messageId }), {
++          authorization: 'Bearer ' + secret,
++        });
++      expect((await report(id, 'wrong')).status).toBe(401);
++      expect((await report(id)).status).toBe(204);
++      getDatabase()
++        .prepare(
++          `INSERT INTO outbound_email_outbox
++      (delivery_id,lane,status,email_json,send_options_json,result_json,intended_json,created_at,updated_at)
++      VALUES ('example-send','transactional','sent','{}','{}',?,'[]','now','now')`,
++        )
++        .run(JSON.stringify({ status: 'sent', resendId: 'provider-57' }));
++      expect((await report(id)).status).toBe(200);
++      expect((await report(id)).status).toBe(200);
++      const dir = path.join(
++        process.env.PROGRAM_HOST_REPO!,
++        'discussions',
++        'audit-log',
++      );
++      const text = fs
++        .readdirSync(dir)
++        .map((name) => fs.readFileSync(path.join(dir, name), 'utf8'))
++        .join('');
++      expect(
++        text.match(/Delivery-Problem-ID:\*\* graph-ndr:provider-57/g),
++      ).toHaveLength(1);
++      expect(onMessage).not.toHaveBeenCalled();
++      expect(mocks.sendOutboundEmailResult).not.toHaveBeenCalled();
++    });
 +
 +  it('accepts the payload for a plain question, points the agent at the Markdown copy, and skips a repeat', async () => {
 +    const payload = commitAsWorker('plain-question');
@@ -11311,7 +11419,7 @@ index 708ceba29cf8b9ef91b5dcd5619de69dfc4cec23..f51b5116dd7748a9b4158273315b8ddd
  
    beforeEach(() => {
 diff --git a/src/channels/webhook.ts b/src/channels/webhook.ts
-index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7c06e7437 100644
+index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..c1a08148f9dea6b3268e97c28f902d607357ffe5 100644
 --- a/src/channels/webhook.ts
 +++ b/src/channels/webhook.ts
 @@ -27,6 +27,7 @@ import {
@@ -11322,7 +11430,15 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
    logInboundEmailReceiptOnce,
    logRoutedApproval,
  } from '../audit-log.js';
-@@ -77,6 +78,9 @@ import { readFromCheckoutBuffer } from '../checkout-fs.js';
+@@ -45,6 +46,7 @@ import { mirrorReplyCc } from '../reply-cc-mirror.js';
+ import { getHttpRoute } from './http-routes.js';
+ import { handleGithubPushRequest } from './github-push-events.js';
+ import { handleResendWebhookRequest } from './resend-events.js';
++import { recordGraphReport } from './graph-report.js';
+ import { recordDeliveryEvent } from '../email-delivery-check.js';
+ import { isBoxNotification, senderDomain } from './box-notifications.js';
+ import {
+@@ -77,6 +79,9 @@ import { readFromCheckoutBuffer } from '../checkout-fs.js';
  import { deriveEmailChatJid, parseEmailIdentity } from './webhook-threading.js';
  import { logger } from '../logger.js';
  import { readEnvFile } from '../env.js';
@@ -11332,7 +11448,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
  import { Channel, PreparedDelivery } from '../types.js';
  import {
    extractEmailAttachments,
-@@ -84,9 +88,12 @@ import {
+@@ -84,9 +89,12 @@ import {
    saveExtraction,
  } from '../document-extractor.js';
  import { isAutoReplyEml } from '../email-loop-detection.js';
@@ -11345,7 +11461,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
  
  const WEBHOOK_PORT = parseInt(process.env.WEBHOOK_PORT || '3003', 10);
  const WEBHOOK_HOST = process.env.WEBHOOK_HOST || '0.0.0.0';
-@@ -186,11 +193,7 @@ registerChannel('webhook', (opts) => {
+@@ -186,11 +194,7 @@ registerChannel('webhook', (opts) => {
    // failure) can distinguish a transient outage (worth a retry) from a
    // permanent misconfiguration (retrying forever would get the endpoint
    // auto-disabled by the sender, e.g. Svix).
@@ -11358,7 +11474,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
      const token =
        resendEnv.TELEGRAM_BOT_TOKEN || process.env.TELEGRAM_BOT_TOKEN;
      const chatId =
-@@ -226,6 +229,12 @@ registerChannel('webhook', (opts) => {
+@@ -226,6 +230,12 @@ registerChannel('webhook', (opts) => {
      }
    }
  
@@ -11371,7 +11487,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
    // Live checkout path — still needed for WRITE-side work (raw .eml reads of
    // just-committed mail, attachment extraction output) and for ownership
    // repair after host-side commits. Allowlist READS no longer touch it.
-@@ -423,13 +432,13 @@ registerChannel('webhook', (opts) => {
+@@ -423,13 +433,13 @@ registerChannel('webhook', (opts) => {
      const alertFrom = alertField(args.from, 'unknown');
      const alertSubject = alertField(args.subject, 'No Subject');
      if (result === 'write-failed') {
@@ -11387,7 +11503,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
          `High-attachment email accepted (${args.attachmentCount} files).\nFrom: ${alertFrom}\nSubject: ${alertSubject}\nA durable intake receipt exists; attachment storage and agent processing may still be pending.`,
        );
      }
-@@ -501,9 +510,7 @@ registerChannel('webhook', (opts) => {
+@@ -501,9 +511,7 @@ registerChannel('webhook', (opts) => {
            ? 'sent-earlier'
            : 'none',
      });
@@ -11398,7 +11514,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
      if (event.notice) {
        // A notice failure must not stop the alert retry and release below.
        await sendSenderCapNotice(event, resetAt, firstAlert === 'sent').catch(
-@@ -514,7 +521,7 @@ registerChannel('webhook', (opts) => {
+@@ -514,7 +522,7 @@ registerChannel('webhook', (opts) => {
      if (!event.alert || firstAlert === undefined) return;
      const finalAlert = await retryTransient(
        firstAlert,
@@ -11407,7 +11523,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
        SENDER_CAP_ALERT_RETRY_DELAYS_MS,
      );
      if (finalAlert !== 'sent') {
-@@ -595,7 +602,7 @@ registerChannel('webhook', (opts) => {
+@@ -595,7 +603,7 @@ registerChannel('webhook', (opts) => {
      cancelRelay: (deliveryId, reason) =>
        cancelQueuedOutboundEmail(deliveryId, reason),
      refreshMirror: () => getRepoReader().refreshAsync(),
@@ -11416,7 +11532,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
      audit: (event) => logRoutedApproval(event),
    });
  
-@@ -628,7 +635,9 @@ registerChannel('webhook', (opts) => {
+@@ -628,7 +636,9 @@ registerChannel('webhook', (opts) => {
    // skip obvious automated addresses + set Auto-Submitted so we don't loop
    // with the recipient's own autoresponder.
    // ───────────────────────────────────────────────────────────────────────
@@ -11427,7 +11543,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
    const blockedNotified = new Set<string>();
    const MAX_BLOCKED_NOTIFIED = 1000;
  
-@@ -655,7 +664,7 @@ registerChannel('webhook', (opts) => {
+@@ -655,7 +665,7 @@ registerChannel('webhook', (opts) => {
      if (from.includes(',') || from.includes(';')) return null;
      const angle = from.match(/<([^>]+)>/);
      const addr = (angle ? angle[1] : from).trim().toLowerCase();
@@ -11436,7 +11552,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
      return addr;
    }
  
-@@ -787,8 +796,8 @@ registerChannel('webhook', (opts) => {
+@@ -787,8 +797,8 @@ registerChannel('webhook', (opts) => {
              // degrades to log-and-200 — endlessly failing deliveries would
              // get the endpoint auto-disabled, ending bounce visibility.
              pingAdminViaTelegram: async (text) => {
@@ -11447,7 +11563,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                }
              },
              logDeliveryProblem,
-@@ -810,8 +819,8 @@ registerChannel('webhook', (opts) => {
+@@ -810,8 +820,8 @@ registerChannel('webhook', (opts) => {
              res,
              githubPushSecret,
              async (text) => {
@@ -11458,7 +11574,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                }
              },
              // A push is the moment a new Routed Approvals entry is committed.
-@@ -822,7 +831,7 @@ registerChannel('webhook', (opts) => {
+@@ -822,7 +832,7 @@ registerChannel('webhook', (opts) => {
  
          // Check secret
          const authHeader = req.headers['authorization'];
@@ -11467,7 +11583,23 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
            res.writeHead(401);
            res.end('Unauthorized');
            return;
-@@ -935,6 +944,31 @@ registerChannel('webhook', (opts) => {
+@@ -840,6 +850,15 @@ registerChannel('webhook', (opts) => {
+           let activeQuota: { sender: string; windowStart: number } | undefined;
+           try {
+             const body = JSON.parse(Buffer.concat(chunks).toString());
++            if (url.pathname === '/graph-intake/ndr') {
++              // Reader-to-host only, behind the normal bearer check. No mail,
++              // sender assertions or arbitrary audit text on this route.
++              res.writeHead(
++                recordGraphReport(body?.messageId, logDeliveryProblem),
++              );
++              res.end();
++              return;
++            }
+             const {
+               filename,
+               subject,
+@@ -935,6 +954,31 @@ registerChannel('webhook', (opts) => {
                attachment_state === 'pending'
                  ? attachment_state
                  : undefined;
@@ -11499,7 +11631,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
              if (phase === 'accepted') {
                if (
                  attachmentCount === null ||
-@@ -965,6 +999,12 @@ registerChannel('webhook', (opts) => {
+@@ -965,6 +1009,12 @@ registerChannel('webhook', (opts) => {
                  );
                  return;
                }
@@ -11512,7 +11644,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                const receiptId =
                  (typeof message_id === 'string' &&
                    message_id.replace(/^<|>$/g, '')) ||
-@@ -1031,7 +1071,7 @@ registerChannel('webhook', (opts) => {
+@@ -1031,7 +1081,7 @@ registerChannel('webhook', (opts) => {
                const now = Date.now();
                if (now - lastBoxPingAt >= BOX_PING_DEBOUNCE_MS) {
                  lastBoxPingAt = now;
@@ -11521,7 +11653,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                    `📦 Box update detected (from ${from}).\n` +
                      `Subject: ${emailSubject}\n` +
                      `→ Run a Box sync sweep to refresh Coordinator's course data.`,
-@@ -1079,7 +1119,7 @@ registerChannel('webhook', (opts) => {
+@@ -1079,7 +1129,7 @@ registerChannel('webhook', (opts) => {
                // "allowlist unavailable" failures — those aren't unauthorized
                // senders, just a failed read (see CLAUDE.md reliability note).
                if (access.reason === 'sender not on allowlist') {
@@ -11530,7 +11662,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                  // A blocked **@example.edu** colleague gets one courteous
                  // reply instead of a silent drop. External/unknown senders
                  // stay silent (anti-backscatter). Deduped + skip automated.
-@@ -1088,14 +1128,17 @@ registerChannel('webhook', (opts) => {
+@@ -1088,14 +1138,17 @@ registerChannel('webhook', (opts) => {
                    key &&
                    isInstitutionSender(from) &&
                    !isLikelyAutomatedAddress(from) &&
@@ -11551,7 +11683,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
                    let isAuto = false;
                    if (raw_file_path) {
                      try {
-@@ -1139,6 +1182,33 @@ registerChannel('webhook', (opts) => {
+@@ -1139,6 +1192,33 @@ registerChannel('webhook', (opts) => {
                return;
              }
  
@@ -11585,7 +11717,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
              // (A missing sender never reaches this point when the allowlist
              // is available — canProcessEmailSender already rejected it above.)
              if (!allowlistState.available) {
-@@ -1187,6 +1257,14 @@ registerChannel('webhook', (opts) => {
+@@ -1187,6 +1267,14 @@ registerChannel('webhook', (opts) => {
              }
              processingEmails.add(dedupKey);
              activeDedupKey = dedupKey;
@@ -11600,7 +11732,7 @@ index a171b9e5de19bd4afb58e7f26a6156ac0cf2c009..8586c6b290f4a2dadd8483871d0bf0c7
  
              // Auto-reply / mailing-list loop detection. Drops Outlook OOO,
              // Gmail vacation, list expansions, autoresponders BEFORE we
-@@ -1711,7 +1789,7 @@ registerChannel('webhook', (opts) => {
+@@ -1711,7 +1799,7 @@ registerChannel('webhook', (opts) => {
      ) {
        const meta = emailMetadata.get(jid);
  
@@ -17353,10 +17485,10 @@ index 0000000000000000000000000000000000000000..fb3808594a5e653113521384a7df588d
 +});
 diff --git a/src/foundry-auth.test.ts b/src/foundry-auth.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..de40ef6eb32362de344c4b2c920355192a237a2f
+index 0000000000000000000000000000000000000000..fb3582271e41e6152e0f931a01350da7ebdd5901
 --- /dev/null
 +++ b/src/foundry-auth.test.ts
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,254 @@
 +import { afterEach, describe, expect, it, vi } from 'vitest';
 +
 +import {
@@ -17514,14 +17646,111 @@ index 0000000000000000000000000000000000000000..de40ef6eb32362de344c4b2c92035519
 +    },
 +  );
 +});
++
++it('keeps Graph tokens separate from Foundry for the same managed identity', async () => {
++  const { graphBearerToken } = await import('./foundry-auth.js');
++  const mock = vi.fn(async (url: URL) =>
++    Response.json({
++      access_token:
++        url.searchParams.get('resource') === 'https://graph.microsoft.com'
++          ? 'graph'
++          : 'foundry',
++      expires_in: 3600,
++    }),
++  );
++  vi.stubGlobal('fetch', mock);
++  try {
++    resetFoundryAuthForTests();
++    const auth = { mode: 'entra', managedIdentity: true } as const;
++    expect(await foundryBearerToken(auth)).toBe('foundry');
++    expect(await graphBearerToken(auth)).toBe('graph');
++    expect(mock).toHaveBeenCalledTimes(2);
++  } finally {
++    vi.unstubAllGlobals();
++    resetFoundryAuthForTests();
++  }
++});
++
++it('signs a Graph certificate assertion without sending an application password', async () => {
++  const { execFileSync } = await import('node:child_process');
++  const fs = await import('node:fs');
++  const os = await import('node:os');
++  const { graphBearerToken } = await import('./foundry-auth.js');
++  const dir = fs.mkdtempSync(os.tmpdir() + '/graph-cert-');
++  try {
++    const file = dir + '/test.pem';
++    // Ephemeral test key and self-signed certificate, never registered.
++    execFileSync(
++      'openssl',
++      [
++        'req',
++        '-x509',
++        '-nodes',
++        '-newkey',
++        'rsa:2048',
++        '-keyout',
++        dir + '/key',
++        '-out',
++        file,
++        '-subj',
++        '/CN=example.invalid',
++        '-days',
++        '1',
++      ],
++      { stdio: 'ignore' },
++    );
++    fs.appendFileSync(file, fs.readFileSync(dir + '/key'));
++    const mock = vi
++      .fn()
++      .mockResolvedValue(
++        Response.json({ access_token: 'graph-only', expires_in: 3600 }),
++      );
++    vi.stubGlobal('fetch', mock);
++    expect(
++      await graphBearerToken({
++        managedIdentity: false,
++        tenantId: 'tenant',
++        clientId: 'client',
++        clientCertificatePath: file,
++      }),
++    ).toBe('graph-only');
++    const [url, init] = mock.mock.calls[0];
++    expect(url).toBe(
++      'https://login.microsoftonline.com/tenant/oauth2/v2.0/token',
++    );
++    expect(init.body.get('scope')).toBe('https://graph.microsoft.com/.default');
++    expect(init.body.has('client_secret')).toBe(false);
++    const assertion = init.body.get('client_assertion').split('.');
++    expect(
++      JSON.parse(Buffer.from(assertion[1], 'base64url').toString()),
++    ).toMatchObject({ aud: url, iss: 'client', sub: 'client' });
++    const { verify, constants } = await import('node:crypto');
++    expect(
++      verify(
++        'sha256',
++        Buffer.from(assertion.slice(0, 2).join('.')),
++        {
++          key: fs.readFileSync(file),
++          padding: constants.RSA_PKCS1_PSS_PADDING,
++          saltLength: 32,
++        },
++        Buffer.from(assertion[2], 'base64url'),
++      ),
++    ).toBe(true);
++  } finally {
++    vi.unstubAllGlobals();
++    resetFoundryAuthForTests();
++    fs.rmSync(dir, { recursive: true, force: true });
++  }
++});
 diff --git a/src/foundry-auth.ts b/src/foundry-auth.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70bda3d077
+index 0000000000000000000000000000000000000000..d5053d6ca0dc564c0997aa74c4c11697250e19d8
 --- /dev/null
 +++ b/src/foundry-auth.ts
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,239 @@
 +/**
-+ * Host-side credentials for Claude on Microsoft Foundry.
++ * Host-side credentials for Microsoft Foundry and Graph intake.
 + *
 + * Containers receive the same placeholder in either Foundry authentication
 + * mode. This module runs only in the host process and caches Entra access
@@ -17556,12 +17785,14 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +const cached = new Map<string, CachedToken>();
 +const pending = new Map<string, Promise<string>>();
 +
-+const SCOPE = 'https://ai.azure.com/.default';
++type Audience = 'https://ai.azure.com' | 'https://graph.microsoft.com';
 +const IMDS = 'http://169.254.169.254/metadata/identity/oauth2/token';
 +const TOKEN_TIMEOUT_MS = 10_000;
 +
-+function cacheKey(auth: FoundryAuth): string {
-+  return createHash('sha256').update(JSON.stringify(auth)).digest('hex');
++function cacheKey(auth: FoundryAuth, audience: Audience): string {
++  return createHash('sha256')
++    .update(JSON.stringify([audience, auth]))
++    .digest('hex');
 +}
 +
 +async function tokenFetch(
@@ -17607,10 +17838,11 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +async function managedIdentityToken(
 +  auth: Extract<FoundryAuth, { mode: 'entra' }>,
 +  key: string,
++  audience: Audience,
 +): Promise<string> {
 +  const url = new URL(IMDS);
 +  url.searchParams.set('api-version', '2018-02-01');
-+  url.searchParams.set('resource', 'https://ai.azure.com');
++  url.searchParams.set('resource', audience);
 +  if (auth.clientId) url.searchParams.set('client_id', auth.clientId);
 +  return tokenFetch(
 +    url,
@@ -17622,6 +17854,7 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +async function clientCredentialToken(
 +  auth: Extract<FoundryAuth, { mode: 'entra' }>,
 +  key: string,
++  audience: Audience,
 +): Promise<string> {
 +  if (
 +    !auth.tenantId ||
@@ -17634,7 +17867,7 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +  const body = new URLSearchParams({
 +    client_id: auth.clientId,
 +    grant_type: 'client_credentials',
-+    scope: SCOPE,
++    scope: audience + '/.default',
 +  });
 +  if (auth.clientSecret) body.set('client_secret', auth.clientSecret);
 +  else {
@@ -17694,7 +17927,41 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +/** Get the host-only value for a Foundry Authorization: Bearer header. */
 +export async function foundryBearerToken(auth: FoundryAuth): Promise<string> {
 +  if (auth.mode === 'api-key') return auth.apiKey;
-+  const key = cacheKey(auth);
++  return entraToken(auth, 'https://ai.azure.com');
++}
++
++export type GraphAuth =
++  | { managedIdentity: true; clientId?: string }
++  | {
++      managedIdentity: false;
++      tenantId: string;
++      clientId: string;
++      clientCertificatePath: string;
++    };
++
++export function graphBearerToken(auth: GraphAuth): Promise<string> {
++  // Explicit projection: a password is never passed through, even from JS.
++  return entraToken(
++    {
++      mode: 'entra',
++      managedIdentity: auth.managedIdentity,
++      clientId: auth.clientId,
++      ...(!auth.managedIdentity
++        ? {
++            tenantId: auth.tenantId,
++            clientCertificatePath: auth.clientCertificatePath,
++          }
++        : {}),
++    },
++    'https://graph.microsoft.com',
++  );
++}
++
++async function entraToken(
++  auth: Extract<FoundryAuth, { mode: 'entra' }>,
++  audience: Audience,
++): Promise<string> {
++  const key = cacheKey(auth, audience);
 +  const cachedToken = cached.get(key);
 +  if (cachedToken && cachedToken.expiresAt - Date.now() > 60_000)
 +    return cachedToken.value;
@@ -17702,8 +17969,8 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +    pending.set(
 +      key,
 +      (auth.managedIdentity
-+        ? managedIdentityToken(auth, key)
-+        : clientCredentialToken(auth, key)
++        ? managedIdentityToken(auth, key, audience)
++        : clientCredentialToken(auth, key, audience)
 +      ).finally(() => {
 +        pending.delete(key);
 +      }),
@@ -17711,7 +17978,7 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +  }
 +  // Discard upstream errors, which can contain credentials or response text.
 +  return pending.get(key)!.catch(() => {
-+    logger.warn('Foundry Entra token request failed');
++    logger.warn({ audience }, 'Entra token request failed');
 +    throw new Error('Entra token request failed');
 +  });
 +}
@@ -17723,10 +17990,10 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +}
 diff --git a/src/foundry-network.test.ts b/src/foundry-network.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7b359bb20e5cf6904a4eb4d31f2dd599d9555ebd
+index 0000000000000000000000000000000000000000..4fe487f6c6bebe952234a3e5631a17478870fce6
 --- /dev/null
 +++ b/src/foundry-network.test.ts
-@@ -0,0 +1,199 @@
+@@ -0,0 +1,211 @@
 +import fs from 'fs';
 +import os from 'os';
 +import path from 'path';
@@ -17925,6 +18192,18 @@ index 0000000000000000000000000000000000000000..7b359bb20e5cf6904a4eb4d31f2dd599
 +    expect(check).toBeLessThan(main.indexOf('ensureContainerSystemRunning();'));
 +    expect(check).toBeLessThan(main.indexOf('.connect('));
 +  });
++});
++
++it('protects a Graph VM identity even without Foundry or a reply sensor', async () => {
++  vi.stubEnv('BEHAVIOUR_SENSOR_DISABLED', '1');
++  expect(await startupCheck({ GRAPH_MANAGED_IDENTITY: '1' }, 'open')).toThrow(
++    /GRAPH_MANAGED_IDENTITY/,
++  );
++  expect(
++    await startupCheck({ GRAPH_MANAGED_IDENTITY: '1' }, 'restricted'),
++  ).not.toThrow();
++  vi.stubEnv('GRAPH_MANAGED_IDENTITY', '1');
++  expect(await startupCheck({}, 'open')).toThrow(/GRAPH_MANAGED_IDENTITY/);
 +});
 diff --git a/src/gate-result-log.test.ts b/src/gate-result-log.test.ts
 index 058ff50a6135ffa71842a50726373d71c2294ab6..13ef7e2b59305f7bcdb53d235d321c450682f264 100644
@@ -22833,10 +23112,10 @@ index 0000000000000000000000000000000000000000..44ffaec43b5b51d8e06b4db61048deb8
 +});
 diff --git a/src/model-provider.ts b/src/model-provider.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..59aa7d670fcec8f0bcc5e8093eb0241da70f7f71
+index 0000000000000000000000000000000000000000..076df855b39f5cc0930f7aa11b918a65983182f0
 --- /dev/null
 +++ b/src/model-provider.ts
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,480 @@
 +/**
 + * Model providers for the agent, in a configured order, with a circuit
 + * breaker per provider.
@@ -23163,6 +23442,19 @@ index 0000000000000000000000000000000000000000..59aa7d670fcec8f0bcc5e8093eb0241d
 +
 +// Check even a backup provider before starting containers or accepting mail.
 +export function assertFoundryNetwork(): void {
++  // A VM identity belongs to the machine, even when only a separate
++  // mailbox reader uses it. Check before any provider or sensor selection.
++  const graphFlags = [
++    process.env.GRAPH_MANAGED_IDENTITY,
++    readEnvFile(['GRAPH_MANAGED_IDENTITY']).GRAPH_MANAGED_IDENTITY,
++  ];
++  if (graphFlags.some((flag) => flag && flag !== '0' && flag !== '1'))
++    throw new Error('GRAPH_MANAGED_IDENTITY must be 1 or 0');
++  if (graphFlags.includes('1') && containerNetworkMode() === 'open') {
++    throw new Error(
++      'GRAPH_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open. Set CONTAINER_NETWORK=restricted.',
++    );
++  }
 +  const auth = getModelProviderConfig().foundry?.auth;
 +  // A sensor configuration error stops its requests, but cannot prevent a
 +  // container from reaching VM metadata. Check the switch before parsing
@@ -28008,14 +28300,23 @@ index 0000000000000000000000000000000000000000..3d4f4acb4c85cf335809dd8bd1233dad
 +  }
 +}
 diff --git a/src/outbound-email.ts b/src/outbound-email.ts
-index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed684415406915 100644
+index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..712050db9f9b0cb3d068ca36b075d058fe707c1d 100644
 --- a/src/outbound-email.ts
 +++ b/src/outbound-email.ts
+@@ -10,7 +10,7 @@
+  * match, env token, HMAC per-send, group window, exclusivity check) leaks
+  * through one of them.
+  */
+-import { createHash, randomUUID } from 'crypto';
++import { randomUUID } from 'crypto';
+ 
+ import { logOutboundEmail } from './audit-log.js';
+ import { AGENT_INBOX_ADDRESSES, DEFAULT_BOT_EMAIL } from './config.js';
 @@ -28,15 +28,25 @@ import {
  } from './channels/webhook-allowlist.js';
  import { stripMarkdown } from './email-format.js';
  import { readEnvFile } from './env.js';
-+import { BOT_MAIL_DOMAIN } from './instance-identity.js';
++import { outboundMessageId } from './outbound-message-id.js';
  import { addressesMissingFromLastSnapshot } from './allowlist-snapshot.js';
  import { recordDeliveryNote } from './delivery-notes.js';
  import { recordEmailSent } from './email-delivery-check.js';
@@ -28079,16 +28380,20 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
      logger.warn('send_email: RESEND_API_KEY not set, skipping');
      shortfall(intended, [], 'resend-api-key-missing');
      note([], intended, 'resend-api-key-missing');
-@@ -698,7 +732,7 @@ async function executeSendOutboundEmailResult(
-     .update(opts.deliveryId)
-     .digest('hex')
-     .slice(0, 32);
+@@ -694,11 +728,7 @@ async function executeSendOutboundEmailResult(
+ 
+   const botEmail = resendEnv.SEND_FROM_EMAIL || DEFAULT_BOT_EMAIL;
+   const replyTo = opts.forceBotReplyTo ? botEmail : email.reply_to || botEmail;
+-  const messageIdToken = createHash('sha256')
+-    .update(opts.deliveryId)
+-    .digest('hex')
+-    .slice(0, 32);
 -  const msgId = `<outreach-${messageIdToken}@example.org>`;
-+  const msgId = `<outreach-${messageIdToken}@${BOT_MAIL_DOMAIN}>`;
++  const msgId = outboundMessageId(opts.deliveryId);
    const plainText = stripMarkdown(gatedBody);
  
    const providerDeadlineMs = getProviderTimeoutMs();
-@@ -710,6 +744,122 @@ async function executeSendOutboundEmailResult(
+@@ -710,6 +740,122 @@ async function executeSendOutboundEmailResult(
    const finalBodyGate = gateFinalEmailBody(plainText, bodyContext);
    if (!finalBodyGate.ok) return refuseBody(finalBodyGate);
  
@@ -28211,7 +28516,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
    const fetchPromise = fetch('https://api.resend.com/emails', {
      method: 'POST',
      headers: {
-@@ -960,13 +1110,37 @@ async function deadLetterRow(
+@@ -960,13 +1106,37 @@ async function deadLetterRow(
    outbox: OutboxStore,
    row: OutboxRow,
    reason: string,
@@ -28251,7 +28556,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
    if (!finalized) {
      // Defensive fallback if the row was not in 'claimed'.
      row.status = 'dead-letter';
-@@ -975,6 +1149,19 @@ async function deadLetterRow(
+@@ -975,6 +1145,19 @@ async function deadLetterRow(
      row.terminalAt = row.updatedAt;
      outbox.set(row);
    }
@@ -28271,7 +28576,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
    reportDeliveryShortfall({
      channel: 'email',
      context: `${row.sendOptions.sourceGroup}: ${row.email.subject || '(no subject)'}`,
-@@ -1029,7 +1216,6 @@ async function deadLetterRow(
+@@ -1029,7 +1212,6 @@ async function deadLetterRow(
      reason,
    });
    resolveWaiters(row.deliveryId, result);
@@ -28279,7 +28584,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
  }
  
  function rowTerminalResult(row: OutboxRow): OutboundEmailResult | undefined {
-@@ -1045,6 +1231,42 @@ function rowTerminalResult(row: OutboxRow): OutboundEmailResult | undefined {
+@@ -1045,6 +1227,42 @@ function rowTerminalResult(row: OutboxRow): OutboundEmailResult | undefined {
    return undefined;
  }
  
@@ -28322,7 +28627,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
  async function processRow(
    outbox: OutboxStore,
    row: OutboxRow,
-@@ -1059,6 +1281,10 @@ async function processRow(
+@@ -1059,6 +1277,10 @@ async function processRow(
      resolve: activeResolve,
    };
  
@@ -28333,7 +28638,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
    try {
      const current = outbox.get(row.deliveryId) ?? row;
  
-@@ -1088,10 +1314,9 @@ async function processRow(
+@@ -1088,10 +1310,9 @@ async function processRow(
          current.result?.status === 'failed' &&
          current.result.retryable)
      ) {
@@ -28345,7 +28650,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
        current.updatedAt = new Date().toISOString();
        outbox.set(current);
      } else if (current.status !== 'claimed') {
-@@ -1104,51 +1329,71 @@ async function processRow(
+@@ -1104,51 +1325,71 @@ async function processRow(
        return unexpected;
      }
  
@@ -28431,7 +28736,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
      return result;
    } catch (err) {
      logger.error(
-@@ -1160,7 +1405,101 @@ async function processRow(
+@@ -1160,7 +1401,101 @@ async function processRow(
        reason: `send-queue-exception: ${err instanceof Error ? err.message : String(err)}`,
        retryable: true,
      };
@@ -28534,7 +28839,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
      resolveWaiters(row.deliveryId, result);
      return result;
    } finally {
-@@ -1247,6 +1586,8 @@ function enqueue(outbox: OutboxStore, row: OutboxRow): void {
+@@ -1247,6 +1582,8 @@ function enqueue(outbox: OutboxStore, row: OutboxRow): void {
      .catch((err) => {
        logger.error({ err, lane }, 'Outbound email lane tail error');
        laneQueue.inFlight.delete(row.deliveryId);
@@ -28543,7 +28848,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
      });
  }
  
-@@ -1276,33 +1617,65 @@ function enqueueNextPending(lane: OutboxLane, outbox: OutboxStore): void {
+@@ -1276,33 +1613,65 @@ function enqueueNextPending(lane: OutboxLane, outbox: OutboxStore): void {
  const laneRetryTimers = new Map<OutboxLane, ReturnType<typeof setTimeout>>();
  
  /**
@@ -28625,7 +28930,7 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
  }
  
  function ensureQueueStarted(): void {
-@@ -1325,7 +1698,7 @@ function ensureQueueStarted(): void {
+@@ -1325,7 +1694,7 @@ function ensureQueueStarted(): void {
    outbox.compact(getOutboxRetentionMs(), now);
    lastCompactionAt = now;
  
@@ -28634,6 +28939,22 @@ index 6f4d55edf50e516f2e1fcd3fba810c10cc5c934a..276a16d7d438ce3aaf491be826ed6844
      enqueueNextPending(lane, outbox);
    }
  }
+diff --git a/src/outbound-message-id.ts b/src/outbound-message-id.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..37f3786f87bc1cf44d444f6d8e05a3a8521e9e01
+--- /dev/null
++++ b/src/outbound-message-id.ts
+@@ -0,0 +1,10 @@
++import { createHash } from 'crypto';
++import { BOT_MAIL_DOMAIN } from './instance-identity.js';
++
++export function outboundMessageId(deliveryId: string): string {
++  const token = createHash('sha256')
++    .update(deliveryId)
++    .digest('hex')
++    .slice(0, 32);
++  return `<outreach-${token}@${BOT_MAIL_DOMAIN}>`;
++}
 diff --git a/src/pm2-kill-timeout.test.ts b/src/pm2-kill-timeout.test.ts
 index 8019ce15fb64ddda781ed919f41684e0e9ed972f..fd74067486dc6623b98692ccffaf659cfda202f2 100644
 --- a/src/pm2-kill-timeout.test.ts

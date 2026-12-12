@@ -28,6 +28,10 @@ jobs:
       - name: Typecheck
         run: npx tsc --noEmit
 
+      # Errors fail the build; warnings (mostly no-catch-all) are reported only.
+      - name: Lint
+        run: npm run lint
+
       - name: Tests
         run: npx vitest run
 

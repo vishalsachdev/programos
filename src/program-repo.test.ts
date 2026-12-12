@@ -121,7 +121,7 @@ describe('readCheckoutOwner', () => {
     vi.stubEnv('CHECKOUT_OWNER_GID', '1002');
     vi.stubEnv('CHECKOUT_OWNER_HOME', '/home/svc');
     vi.resetModules();
-    const repo = await import('./program-repo.js');
+    await import('./program-repo.js');
     const fsOps = await import('./checkout-fs.js');
 
     const hostRepo = await import('./host-repo.js');

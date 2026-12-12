@@ -22,7 +22,6 @@ import {
 import { channelFromJid, webChatSessionIdFromJid } from './channel-utils.js';
 import { logger } from './logger.js';
 import { TIMEZONE } from './config.js';
-import { BOT_GIT_AUTHOR_EMAIL } from './instance-identity.js';
 import { localDateYmd, localTimeHms } from './timezone.js';
 import {
   ensureHostRepo,

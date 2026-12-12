@@ -7574,10 +7574,10 @@ index a17e57f62621e4dd387983b5f793e790640a80f1..4425df2e980134028d9987211d31e76c
      expect(
        logReplySuppressedOnce({
 diff --git a/src/audit-log.ts b/src/audit-log.ts
-index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d52e5dcc93 100644
+index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..69bc17810566bd2f7b1af3431a9073bef4b4bd8f 100644
 --- a/src/audit-log.ts
 +++ b/src/audit-log.ts
-@@ -4,21 +4,32 @@
+@@ -4,21 +4,31 @@
   * Appends every inbound message + agent response to daily log files
   * in the program-repo repo: discussions/audit-log/YYYY-MM-DD.md
   *
@@ -7600,7 +7600,6 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  import { channelFromJid, webChatSessionIdFromJid } from './channel-utils.js';
  import { logger } from './logger.js';
  import { TIMEZONE } from './config.js';
-+import { BOT_GIT_AUTHOR_EMAIL } from './instance-identity.js';
  import { localDateYmd, localTimeHms } from './timezone.js';
 -import { checkoutGitOptions, getProgramRepoPath } from './program-repo.js';
 +import {
@@ -7612,7 +7611,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  import { appendToCheckout, checkoutHasLine } from './checkout-fs.js';
  
  const COMMIT_INTERVAL = 5 * 60 * 1000; // Commit every 5 minutes
-@@ -27,12 +38,16 @@ let pendingWrites = 0;
+@@ -27,12 +37,16 @@ let pendingWrites = 0;
  let commitTimer: ReturnType<typeof setTimeout> | null = null;
  
  /**
@@ -7633,7 +7632,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  }
  
  /** Truncation cap for chat-entry bodies (inbound + outbound). */
-@@ -56,12 +71,9 @@ function appendAuditEntry(
+@@ -56,12 +70,9 @@ function appendAuditEntry(
    try {
      const dir = auditDir();
      const target = file ?? path.join(dir, `${localDateYmd(TIMEZONE)}.md`);
@@ -7649,7 +7648,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
      pendingWrites++;
      scheduleCommit();
      return target;
-@@ -87,7 +99,7 @@ function inspectMarker(
+@@ -87,7 +98,7 @@ function inspectMarker(
      // avoids a full directory sweep on the event loop per call.
      // Read as the checkout owner: a planted FIFO or link in the
      // container-writable audit dir must not block or redirect a root read.
@@ -7658,7 +7657,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
        ? 'recorded'
        : 'not-recorded';
    } catch (err) {
-@@ -137,11 +149,10 @@ async function appendAuditEntryOnceAsync(
+@@ -137,11 +148,10 @@ async function appendAuditEntryOnceAsync(
    return serializeAuditWrite(async () => {
      try {
        const dir = auditDir();
@@ -7672,7 +7671,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
          target,
          [...lines, marker, '---', ''].join('\n'),
        );
-@@ -208,18 +219,62 @@ export async function logInboundEmailReceiptOnce(args: {
+@@ -208,18 +218,62 @@ export async function logInboundEmailReceiptOnce(args: {
   * blocked — the only record otherwise is an ephemeral PM2 console warning.
   * Intentionally NOT called for transient "allowlist unavailable" failures.
   */
@@ -7738,7 +7737,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  /**
   * Log a CC-as-context ack suppression (G56). The message was
   * processed and filed normally; only the outbound ack was withheld because
-@@ -345,15 +400,55 @@ function outboundEmailLines(args: OutboundEmailAuditArgs): string[] {
+@@ -345,15 +399,55 @@ function outboundEmailLines(args: OutboundEmailAuditArgs): string[] {
    ];
  }
  
@@ -7797,7 +7796,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  }
  
  export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
-@@ -364,6 +459,45 @@ export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
+@@ -364,6 +458,45 @@ export function logOutboundEmail(args: OutboundEmailAuditArgs): void {
    appendAuditEntry(outboundEmailLines(args), 'outbound-email');
  }
  
@@ -7843,7 +7842,7 @@ index df54eb1a5ef36bcdc39c90cdafc160a66ab29658..c62903df22a09c1872b6073afd8c16d5
  /** Cap on the embedded gate-verdict JSON in a gate-result entry. */
  const GATE_RESULT_JSON_CAP = 8000;
  
-@@ -686,97 +820,83 @@ export function logTerminalCommit(args: {
+@@ -686,97 +819,83 @@ export function logTerminalCommit(args: {
    );
  }
  
@@ -15835,7 +15834,7 @@ index a116c7b9b5b0b9c6e471ba80294270f079effade..e03f1208a0f387b72bb6a2e6c64ba653
 +  });
 +});
 diff --git a/src/delivery-state.ts b/src/delivery-state.ts
-index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456f1915542 100644
+index d0f4d128d85ab7eb38a94385187097f4121e60a1..cbedfaa70005fc2a6d7000720746ed632a369344 100644
 --- a/src/delivery-state.ts
 +++ b/src/delivery-state.ts
 @@ -1,8 +1,15 @@
@@ -15856,7 +15855,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
  import type { PreparedDelivery } from './types.js';
  
  const STATE_VERSION = 1 as const;
-@@ -72,20 +79,251 @@ function stateKey(jid: string): string {
+@@ -72,20 +79,254 @@ function stateKey(jid: string): string {
    return `${STATE_KEY_PREFIX}${jid}`;
  }
  
@@ -15954,6 +15953,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
 +    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
 +    throw new Error(
 +      `Cannot read the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}`,
++      { cause: err },
 +    );
 +  }
 +  const remedy =
@@ -15982,6 +15982,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
 +  } catch (err) {
 +    throw new Error(
 +      `Cannot read the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}`,
++      { cause: err },
 +    );
 +  }
 +  if (!KEY_FILE_FORM.test(key)) {
@@ -16025,6 +16026,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
 +    throw new Error(
 +      `Cannot create the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}. ` +
 +        'Make its folder writable by the host user, or set DELIVERY_STATE_SIGNING_KEY in .env.',
++      { cause: err },
 +    );
 +  } finally {
 +    fs.rmSync(tmp, { force: true });
@@ -16118,7 +16120,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
  function macFor(payload: string, key: string): string {
    return createHmac('sha256', key)
      .update('nanoclaw-delivery-state-v1\0')
-@@ -96,8 +334,7 @@ function macFor(payload: string, key: string): string {
+@@ -96,8 +337,7 @@ function macFor(payload: string, key: string): string {
  function unwrapSignedState(
    serialized: string,
  ): { ok: true; payload: string } | { ok: false; reason: string } {
@@ -16128,7 +16130,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
    let wrapper: unknown;
    try {
      wrapper = JSON.parse(serialized);
-@@ -112,11 +349,15 @@ function unwrapSignedState(
+@@ -112,11 +352,15 @@ function unwrapSignedState(
    ) {
      return { ok: false, reason: 'missing-state-signature' };
    }
@@ -16147,7 +16149,7 @@ index d0f4d128d85ab7eb38a94385187097f4121e60a1..eca56dc4f6f0311ef58e406b961a0456
    return { ok: true, payload: wrapper.payload };
  }
  
-@@ -261,14 +502,11 @@ export function saveDeliveryState(
+@@ -261,14 +505,11 @@ export function saveDeliveryState(
    if (Buffer.byteLength(serialized, 'utf8') > CONTAINER_MAX_OUTPUT_SIZE) {
      return { status: 'invalid', reason: 'state-too-large' };
    }
@@ -23643,10 +23645,10 @@ index 0000000000000000000000000000000000000000..44ffaec43b5b51d8e06b4db61048deb8
 +});
 diff --git a/src/model-provider.ts b/src/model-provider.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..076df855b39f5cc0930f7aa11b918a65983182f0
+index 0000000000000000000000000000000000000000..4a9b37ff24dbebf26cd6ecbd585d7d8d4f57d8c4
 --- /dev/null
 +++ b/src/model-provider.ts
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,481 @@
 +/**
 + * Model providers for the agent, in a configured order, with a circuit
 + * breaker per provider.
@@ -23943,6 +23945,7 @@ index 0000000000000000000000000000000000000000..076df855b39f5cc0930f7aa11b918a65
 +    } catch (err) {
 +      throw new Error(
 +        `MODEL_PROVIDERS lists foundry, but its settings are incomplete: ${(err as Error).message}`,
++        { cause: err },
 +      );
 +    }
 +  }
@@ -24676,7 +24679,7 @@ index 0000000000000000000000000000000000000000..80d17b11e0bdeb7b59156a54302c4f28
 +});
 diff --git a/src/origin-credential.ts b/src/origin-credential.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..da7bf3f5cdd0955188616cea867a6b3cc2205024
+index 0000000000000000000000000000000000000000..f79127a32bd764fbb081faed8896f216fd62112a
 --- /dev/null
 +++ b/src/origin-credential.ts
 @@ -0,0 +1,211 @@
@@ -24758,7 +24761,7 @@ index 0000000000000000000000000000000000000000..da7bf3f5cdd0955188616cea867a6b3c
 +  // to the first "/"), so git would get all of it; refused on every scheme.
 +  const slash = m[2].indexOf('/');
 +  const authority = slash < 0 ? m[2] : m[2].slice(0, slash);
-+  let userinfo = authority.includes('@')
++  const userinfo = authority.includes('@')
 +    ? authority.slice(0, authority.lastIndexOf('@'))
 +    : '';
 +  if (!userinfo && m[2].includes('@') && /:(?!\d+$)/.test(authority))
@@ -29912,7 +29915,7 @@ index 0000000000000000000000000000000000000000..f4c6a8850aa484a8f77be81fefdbf380
 +  });
 +});
 diff --git a/src/program-repo.test.ts b/src/program-repo.test.ts
-index 1a3b0635b373aa32dba9024fdc3c860aacdb930f..eaa975e7037e09b0831cb83bcc2c714bf1e7c5b4 100644
+index 1a3b0635b373aa32dba9024fdc3c860aacdb930f..bcc8e0c89f413c27497e55050d930a8eb23548cb 100644
 --- a/src/program-repo.test.ts
 +++ b/src/program-repo.test.ts
 @@ -2,11 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -30038,7 +30041,7 @@ index 1a3b0635b373aa32dba9024fdc3c860aacdb930f..eaa975e7037e09b0831cb83bcc2c714b
 +    vi.stubEnv('CHECKOUT_OWNER_GID', '1002');
 +    vi.stubEnv('CHECKOUT_OWNER_HOME', '/home/svc');
 +    vi.resetModules();
-+    const repo = await import('./program-repo.js');
++    await import('./program-repo.js');
 +    const fsOps = await import('./checkout-fs.js');
 +
 +    const hostRepo = await import('./host-repo.js');

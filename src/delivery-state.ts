@@ -163,6 +163,7 @@ function readKeyFile(keyFile: string): string | undefined {
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw new Error(
       `Cannot read the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}`,
+      { cause: err },
     );
   }
   const remedy =
@@ -191,6 +192,7 @@ function readKeyFile(keyFile: string): string | undefined {
   } catch (err) {
     throw new Error(
       `Cannot read the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}`,
+      { cause: err },
     );
   }
   if (!KEY_FILE_FORM.test(key)) {
@@ -234,6 +236,7 @@ function createKeyFile(keyFile: string): string {
     throw new Error(
       `Cannot create the delivery-state key file ${keyFile}: ${(err as NodeJS.ErrnoException).code ?? 'error'}. ` +
         'Make its folder writable by the host user, or set DELIVERY_STATE_SIGNING_KEY in .env.',
+      { cause: err },
     );
   } finally {
     fs.rmSync(tmp, { force: true });

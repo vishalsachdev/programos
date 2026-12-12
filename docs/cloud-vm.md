@@ -46,6 +46,8 @@ What a unit needs to know to request or create a machine in Azure. Every item is
 - **A DNS name.** A public IP address can carry a DNS name label: "This selection creates a mapping for domainnamelabel.location.cloudapp.azure.com to the public IP in the Azure-managed DNS." ([Public IP addresses in Azure](https://learn.microsoft.com/en-us/azure/virtual-network/ip-services/public-ip-addresses)). The portal steps are on [Create and use a custom domain](https://learn.microsoft.com/en-us/azure/virtual-machines/custom-domain). You can use that name for the reverse proxy, or point a name on your own domain at the address.
 - **Then** follow [`deployment.md`](./deployment.md) from step 1. `docker.io` from Ubuntu's archive is what step 1 installs; Docker's own page above is the alternative.
 
+- **The VM's identity and the container network.** Microsoft's page says of the metadata service: "The API is unauthenticated and open to all processes on the VM." ([Azure Instance Metadata Service](https://learn.microsoft.com/en-us/azure/virtual-machines/instance-metadata-service), updated 2026-05-04, read 2026-12-12). A managed identity attached to the VM gets its tokens there. That includes the agent's container on an `open` network, even when ProgramOS signs in with an API key or a certificate. On `open` the host refuses to start when that address answers. Set `CONTAINER_NETWORK=restricted` (the default on Docker Engine on Linux) and run `npx tsx scripts/check-container-egress.ts`, which fails when a container reaches `169.254.169.254`. Attach no identity the service does not need. Not run on a real Azure VM (issue 111).
+
 ### Claude on Microsoft Foundry in the same subscription
 
 Only if the model provider is Foundry ([`model-providers.md`](./model-providers.md)). From [Deploy and use Claude models in Microsoft Foundry](https://learn.microsoft.com/en-us/azure/foundry/foundry-models/how-to/use-foundry-models-claude):
@@ -60,6 +62,7 @@ Authentication can be an API key or Microsoft Entra ID. An API key goes in `ANTH
 
 - the recipe on an Azure machine, any size, any region;
 - whether the Docker bridge, the restricted container network (`CONTAINER_NETWORK=restricted`) and a network security group work together as `deployment.md` expects;
+- whether a container on the restricted network is kept from the metadata service at `169.254.169.254` (the egress check tests it; issue 111);
 - the time and cost of a machine at any provider beyond the list price in `costs.md`.
 
 One university's open questions about getting such a machine are in [`illinois/hosting.md`](./illinois/hosting.md).

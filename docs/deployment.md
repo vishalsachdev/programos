@@ -233,7 +233,7 @@ Go through this list at the end of the recipe.
 - The people who approve data use at your institution have seen [`data-handling.md`](./data-handling.md), and its "Decide before go-live" list has an answer on each line.
 - Operator alerts have a route that works. The default route is Telegram for the admin; `ADMIN_ALERT_ROUTE=email` mails them to the operator's address instead, and `telegram,email` does both. A test alert arrives on each route you enabled (`AGENTS.md`, "First start", step 8). The startup log has no `Admin alert setup` error.
 - The reply sensor is off, or its destination is approved for your data.
-- `npx tsx scripts/check-container-egress.ts` prints PASS on every line: on the restricted network the container reaches the host's proxy address and nothing outside, and a commit made in a container reaches a temporary remote through the host.
+- `npx tsx scripts/check-container-egress.ts` prints PASS on every line: on the restricted network the container reaches the host's proxy address and nothing outside, a container cannot reach the cloud metadata address `169.254.169.254`, and a commit made in a container reaches a temporary remote through the host.
 - `npx tsx scripts/check-host-git-trust.ts --network` shows no FAIL line, and a commit the agent makes in a test turn arrives on the git host.
 - One plain question passes end to end on each channel you enabled.
 - If email is on: the intake service files a test message (two files in `discussions/raw/`, by the expected git author), and one routed approval passes end to end. A sender who is not on the allowlist gets no answer, or the one courtesy reply if they are at your institution.

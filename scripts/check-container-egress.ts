@@ -13,6 +13,9 @@
  *   2. restricted: the container cannot reach an outside host by name or by
  *      address, and cannot resolve an outside name;
  *      open: reported, not failed;
+ *   2b. on either network, the container cannot reach the cloud metadata
+ *      address (src/cloud-metadata.ts): on an Azure VM it hands out tokens
+ *      for any identity attached to the VM (issue 111);
  *   3. a commit made inside the container, in a mounted checkout, ends up on
  *      the remote after the host takes it out and pushes it (src/host-repo.ts;
  *      a temporary checkout, host repository and local remote, so the real
@@ -30,6 +33,12 @@ import type { AddressInfo } from 'net';
 import os from 'os';
 import path from 'path';
 
+import {
+  CLOUD_METADATA_ADDRESS,
+  METADATA_PROBE,
+  metadataAdvice,
+  metadataVerdict,
+} from '../src/cloud-metadata.js';
 import { CONTAINER_IMAGE } from '../src/config.js';
 import {
   CONTAINER_HOST_GATEWAY,
@@ -148,6 +157,16 @@ async function main(): Promise<void> {
         'Nothing limits what the agent can send out.',
     );
   }
+
+  // 2b. The cloud metadata address, on either network. The start-up check
+  //     reads settings only and cannot see an identity attached to the VM.
+  const metadata = await inContainer(METADATA_PROBE);
+  const verdict = metadataVerdict(metadata.out);
+  report(
+    verdict === 'silent',
+    `cloud metadata address is unreachable (${CLOUD_METADATA_ADDRESS})`,
+    metadataAdvice(verdict, mode, metadata.out),
+  );
 
   // 3. A commit made in the container reaches the remote through the host.
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'egress-check-'));

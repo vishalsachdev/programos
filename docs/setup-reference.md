@@ -235,8 +235,8 @@ How the server's answers are treated:
 | A `4yz` answer at any step (greeting, login, sender, the mail itself) | Retried: up to five attempts with a growing wait, then a dead letter and an alert, as for the default provider |
 | A `5yz` answer at any step (a wrong password is `535`) | Permanent failure, reported |
 | STARTTLS refused or not offered, a failed TLS handshake, a certificate that does not verify | Nothing sent, no login attempted. Retried unless the server answered with a `5yz` code |
-| No answer before any mail content was written (name lookup failed, connection refused or dropped, timeout) | Retried |
-| No answer after the mail content was written (timeout, connection cut) | **Outcome unknown.** Treated as a permanent failure and reported as a shortfall for every recipient; the mail may or may not have been delivered. Not retried, because SMTP has no idempotency key and a retry could deliver it twice. The operator decides whether to send again |
+| No answer before the host starts sending the message body (name lookup failed, connection refused or dropped, timeout) | Retried |
+| No answer once the host starts sending the message body (timeout or connection cut, even partway through) | **Outcome unknown.** Treated as a permanent failure and reported as a shortfall for every recipient; the mail may or may not have been delivered. Not retried, because SMTP has no idempotency key and a retry could deliver it twice. An incomplete message may be lost. Check the sending server’s records before deciding whether to send again |
 
 What you lose compared with the default provider:
 

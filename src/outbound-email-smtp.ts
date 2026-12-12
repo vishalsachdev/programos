@@ -25,8 +25,8 @@
  *     or after the content): retryable. The server said it took nothing.
  *   - 5yz at any step: permanent.
  *   - No reply (DNS failure, refused or dropped connection, TLS failure,
- *     timeout) before any message content was written: retryable.
- *   - No reply after message content was written: the outcome is unknown.
+ *     timeout) before the body starts streaming: retryable.
+ *   - No reply once content starts streaming: the outcome is unknown.
  *     Permanent, reported as a shortfall for every recipient. SMTP has no
  *     idempotency key, so a retry could deliver twice; the operator decides.
  *
@@ -253,8 +253,8 @@ function refusedFrom(err: SmtpErrorLike | undefined): SmtpRefusedRecipient[] {
 
 /**
  * Map one failed SMTP exchange onto retryable or permanent. `stage` is how
- * far the session got; `content` means message content was written to the
- * server, after which a missing reply leaves the outcome unknown.
+ * far the session got; `content` starts when the body stream is piped, even
+ * if the connection breaks before the final line reaches the server.
  */
 export function classifySmtpError(
   err: SmtpErrorLike,

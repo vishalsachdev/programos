@@ -499,8 +499,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
 - *What option (b) loses:* no bounce or complaint reports and no
   "unconfirmed after 12 hours" report. A bounce arrives as mail in the sending
   mailbox, the agent ignores it, and nobody is alerted: a person must read that
-  mailbox. If the connection drops after a mail was handed over and before
-  the server answered, the agent cannot tell whether it was delivered; it
+  mailbox. If the connection drops once the agent starts sending the message
+  body, even partway through, and the server has not answered, the agent cannot tell whether it was delivered; it
   reports that to the operator and does not send again. Tell the user both.
 - *Code default:* option (a). Without the key no mail is sent, and each send
   is reported as a shortfall. With option (b) the host does not start until

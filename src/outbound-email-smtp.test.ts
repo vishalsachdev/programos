@@ -909,6 +909,28 @@ describe('outbound email over SMTP', () => {
       ]);
     });
 
+    it('reports a cut during the body as unknown even when the server received only a prefix', async () => {
+      tls.behaviour = { data: 'drop-during-body' };
+      const message = {
+        ...EMAIL,
+        body: 'A line of placeholder text.\n'.repeat(8192),
+      };
+      const opts = options();
+      const result = await sendOutboundEmailResult(message, opts);
+      expect(result).toMatchObject({
+        status: 'failed',
+        retryable: false,
+        reason: expect.stringMatching(/^smtp-outcome-unknown:/),
+      });
+      expect(await sendOutboundEmailResult(message, opts)).toEqual(result);
+      expect(tls.connections).toBe(1);
+      expect(tls.dataAttempts).toBe(0); // no end-of-data marker
+      expect(tls.received).toHaveLength(0);
+      expect(shortfalls()).toEqual([
+        expect.objectContaining({ sent: [], missed: [PERSON] }),
+      ]);
+    });
+
     it('a connection cut after the content was written is also an unknown outcome', async () => {
       tls.behaviour = { data: 'drop' };
       const result = await sendOutboundEmailResult(EMAIL, options());

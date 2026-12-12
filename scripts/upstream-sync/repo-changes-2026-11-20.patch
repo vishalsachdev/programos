@@ -8373,14 +8373,18 @@ index 8c94adaa4057574c1d7c01353f62f3c5246eb03a..b6326177d8b4b82e76abdf80e8ef4ad1
    });
  
 diff --git a/src/behaviour-sensor.ts b/src/behaviour-sensor.ts
-index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e20205528 100644
+index 9a18a264f903ae6593d5238a0a612223b4c7cce7..5cd80227afb30fe25e8735f67f4dec828712f363 100644
 --- a/src/behaviour-sensor.ts
 +++ b/src/behaviour-sensor.ts
-@@ -29,9 +29,11 @@ import path from 'path';
+@@ -29,9 +29,15 @@ import path from 'path';
  import { TIMEZONE } from './config.js';
  import { stripInternalTags } from './delivery-gate.js';
  import { readEnvFile } from './env.js';
-+import { messagesUrl, readSensorProvider } from './model-provider.js';
++import {
++  messagesUrl,
++  readFoundrySettings,
++  readSensorProviderName,
++} from './model-provider.js';
 +import { foundryBearerToken, FoundryAuth } from './foundry-auth.js';
  import { logger } from './logger.js';
  import { getRepoReader } from './repo-reader.js';
@@ -8389,7 +8393,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
  import {
    appendToCheckout,
    readFromCheckout,
-@@ -66,11 +68,13 @@ export interface GroundTruthReader {
+@@ -66,11 +72,13 @@ export interface GroundTruthReader {
  }
  
  /**
@@ -8406,7 +8410,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
  }
  
  const PROMPT_TEMPLATE = `You are a skeptical fact-checker reviewing the outbound response an AI agent (Coordinator) just sent. Your only job is to detect failure modes. Do not rewrite, soften, or judge tone.
-@@ -184,6 +188,25 @@ export function shouldSkipSensor(replyText: string): boolean {
+@@ -184,6 +192,25 @@ export function shouldSkipSensor(replyText: string): boolean {
    return false;
  }
  
@@ -8432,7 +8436,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
  export function makeSensorId(time: string): string {
    const suffix = Math.random().toString(36).slice(2, 8);
    return `${time}-${suffix}`;
-@@ -206,7 +229,7 @@ function replacePlaceholder(
+@@ -206,7 +233,7 @@ function replacePlaceholder(
    // The audit file lives in the container-writable checkout: read and write
    // it as the checkout owner, never root (a planted link to a root-only file
    // would otherwise be read, rewritten, and pushed to GitHub).
@@ -8441,7 +8445,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
    const content = readFromCheckout(root, file);
    if (content === null) return;
    const idx = content.lastIndexOf(placeholder);
-@@ -1044,6 +1067,8 @@ export function gRuleTag(res: { phantom: string[] }): string | null {
+@@ -1044,6 +1071,8 @@ export function gRuleTag(res: { phantom: string[] }): string | null {
   * CRS 572). extractCourseCodes matches any letters+digits pair, so only
   * codes whose PREFIX the canon itself uses are judged — "CRS 999" flags,
   * prose like "top 100" never does. Skips silently when canon unreadable.
@@ -8450,7 +8454,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
   */
  export function checkCourseCodeRefs(
    replyText: string,
-@@ -1078,18 +1103,100 @@ export function courseCodeTag(res: { unknown: string[] }): string | null {
+@@ -1078,18 +1107,104 @@ export function courseCodeTag(res: { unknown: string[] }): string | null {
      : null;
  }
  
@@ -8481,17 +8485,21 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
 + * missing; it never picks another destination instead.
 + */
 +export function resolveSensorTarget(): SensorTarget | { error: string } {
-+  const { provider, foundry } = readSensorProvider();
++  const provider = readSensorProviderName();
 +  if (provider === 'foundry') {
-+    if (!foundry) return { error: 'no-foundry-settings' };
-+    return logTarget({
-+      provider,
-+      url: messagesUrl(foundry.baseUrl),
-+      keyHeader: foundry.keyHeader,
-+      ...(foundry.auth.mode === 'api-key'
-+        ? { apiKey: foundry.auth.apiKey }
-+        : { foundryAuth: foundry.auth }),
-+    });
++    try {
++      const foundry = readFoundrySettings();
++      return logTarget({
++        provider,
++        url: messagesUrl(foundry.baseUrl),
++        keyHeader: foundry.keyHeader,
++        ...(foundry.auth.mode === 'api-key'
++          ? { apiKey: foundry.auth.apiKey }
++          : { foundryAuth: foundry.auth }),
++      });
++    } catch {
++      return { error: 'no-foundry-settings' };
++    }
 +  }
 +  if (provider !== 'anthropic') return { error: 'unknown-sensor-provider' };
 +  const apiKey =
@@ -8554,7 +8562,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
          'anthropic-version': '2023-06-01',
        },
        body: JSON.stringify({
-@@ -1101,7 +1208,9 @@ async function callSensorModel(
+@@ -1101,7 +1216,9 @@ async function callSensorModel(
      });
      if (!resp.ok) {
        const errText = await resp.text();
@@ -8565,7 +8573,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
      }
      const data = (await resp.json()) as AnthropicResponse;
      const text = data.content
-@@ -1333,17 +1442,17 @@ export async function evaluateBehaviourReply(
+@@ -1333,17 +1450,17 @@ export async function evaluateBehaviourReply(
      );
    }
  
@@ -8590,7 +8598,7 @@ index 9a18a264f903ae6593d5238a0a612223b4c7cce7..cebc77e40cdea648b51b6a699858369e
      );
    }
  
-@@ -1388,11 +1497,15 @@ export async function evaluateBehaviourReply(
+@@ -1388,11 +1505,15 @@ export async function evaluateBehaviourReply(
        cappedRequestContext(options.requestContext),
      );
      try {
@@ -17715,10 +17723,10 @@ index 0000000000000000000000000000000000000000..57b0b28b925e901db68658de4e3d0e70
 +}
 diff --git a/src/foundry-network.test.ts b/src/foundry-network.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..0643a609a7efce0e11cb6b04dc87cf8a09c71aff
+index 0000000000000000000000000000000000000000..7b359bb20e5cf6904a4eb4d31f2dd599d9555ebd
 --- /dev/null
 +++ b/src/foundry-network.test.ts
-@@ -0,0 +1,162 @@
+@@ -0,0 +1,199 @@
 +import fs from 'fs';
 +import os from 'os';
 +import path from 'path';
@@ -17863,6 +17871,43 @@ index 0000000000000000000000000000000000000000..0643a609a7efce0e11cb6b04dc87cf8a
 +    it('ignores Foundry when the process selects Anthropic', async () => {
 +      vi.stubEnv('SENSOR_PROVIDER', 'anthropic');
 +      expect(await startupCheck(sensor, 'open')).not.toThrow();
++    });
++
++    it('refuses managed identity even when the Foundry resource is missing', async () => {
++      expect(
++        await startupCheck(
++          {
++            SENSOR_PROVIDER: 'foundry',
++            FOUNDRY_AUTH_MODE: 'entra',
++            FOUNDRY_MANAGED_IDENTITY: 'ON',
++          },
++          'open',
++        ),
++      ).toThrow(refusal);
++    });
++
++    it('refuses a managed identity switch left on with the default auth mode', async () => {
++      vi.spyOn(os, 'platform').mockReturnValue('darwin');
++      expect(
++        await startupCheck({
++          SENSOR_PROVIDER: 'foundry',
++          ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
++          FOUNDRY_MANAGED_IDENTITY: '1',
++        }),
++      ).toThrow(refusal);
++    });
++
++    it('allows a sensor API key without a managed identity on an open network', async () => {
++      expect(
++        await startupCheck(
++          {
++            SENSOR_PROVIDER: 'foundry',
++            ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
++            ANTHROPIC_FOUNDRY_API_KEY: 'test',
++          },
++          'open',
++        ),
++      ).not.toThrow();
 +    });
 +
 +    it('keeps incomplete API-key settings a sensor error only', async () => {
@@ -22788,10 +22833,10 @@ index 0000000000000000000000000000000000000000..44ffaec43b5b51d8e06b4db61048deb8
 +});
 diff --git a/src/model-provider.ts b/src/model-provider.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..efca0e315740b51cdb4b3a088e8aec9ad0450365
+index 0000000000000000000000000000000000000000..59aa7d670fcec8f0bcc5e8093eb0241da70f7f71
 --- /dev/null
 +++ b/src/model-provider.ts
-@@ -0,0 +1,473 @@
+@@ -0,0 +1,467 @@
 +/**
 + * Model providers for the agent, in a configured order, with a circuit
 + * breaker per provider.
@@ -22857,6 +22902,10 @@ index 0000000000000000000000000000000000000000..efca0e315740b51cdb4b3a088e8aec9a
 +  'FOUNDRY_HAIKU_MODEL',
 +];
 +
++function managedIdentityEnabled(value: string | undefined): boolean {
++  return ['1', 'true', 'on'].includes((value || '').toLowerCase());
++}
++
 +function parseFoundry(env: Record<string, string>): FoundrySettings {
 +  const resource = env.ANTHROPIC_FOUNDRY_RESOURCE;
 +  const rawBase = env.ANTHROPIC_FOUNDRY_BASE_URL;
@@ -22886,7 +22935,7 @@ index 0000000000000000000000000000000000000000..efca0e315740b51cdb4b3a088e8aec9a
 +    auth = { mode: 'api-key', apiKey: env.ANTHROPIC_FOUNDRY_API_KEY };
 +  } else {
 +    const identityFlag = (env.FOUNDRY_MANAGED_IDENTITY || '').toLowerCase();
-+    const managedIdentity = ['1', 'true', 'on'].includes(identityFlag);
++    const managedIdentity = managedIdentityEnabled(identityFlag);
 +    if (!managedIdentity && !['', '0', 'false', 'off'].includes(identityFlag))
 +      throw new Error('FOUNDRY_MANAGED_IDENTITY must be 1 or 0');
 +    if (env.ANTHROPIC_FOUNDRY_API_KEY)
@@ -23005,23 +23054,13 @@ index 0000000000000000000000000000000000000000..efca0e315740b51cdb4b3a088e8aec9a
 +
 +// The sensor may select Foundry even when the agent uses only Anthropic.
 +// Resolve its settings the same way at startup and when checking a reply.
-+export function readSensorProvider(): {
-+  provider: string;
-+  foundry?: FoundrySettings;
-+} {
-+  const provider = (
++export function readSensorProviderName(): string {
++  return (
 +    process.env.SENSOR_PROVIDER ||
 +    readEnvFile(['SENSOR_PROVIDER']).SENSOR_PROVIDER ||
 +    readPrimaryProviderName() ||
 +    'anthropic'
 +  ).toLowerCase();
-+  if (provider !== 'foundry') return { provider };
-+  try {
-+    return { provider, foundry: readFoundrySettings() };
-+  } catch {
-+    // Incomplete sensor settings disable the request, without stopping the host.
-+    return { provider };
-+  }
 +}
 +
 +function positiveInt(raw: string | undefined, name: string, fallback: number) {
@@ -23124,18 +23163,18 @@ index 0000000000000000000000000000000000000000..efca0e315740b51cdb4b3a088e8aec9a
 +
 +// Check even a backup provider before starting containers or accepting mail.
 +export function assertFoundryNetwork(): void {
-+  const agent = getModelProviderConfig().foundry;
-+  const foundry =
-+    agent ??
-+    (process.env.BEHAVIOUR_SENSOR_DISABLED === '1'
-+      ? undefined
-+      : readSensorProvider().foundry);
-+  const auth = foundry?.auth;
-+  if (
-+    auth?.mode === 'entra' &&
-+    auth.managedIdentity &&
-+    containerNetworkMode() === 'open'
-+  ) {
++  const auth = getModelProviderConfig().foundry?.auth;
++  // A sensor configuration error stops its requests, but cannot prevent a
++  // container from reaching VM metadata. Check the switch before parsing
++  // any other sensor credentials, even if its resource name is missing.
++  const managedIdentity = auth
++    ? auth.mode === 'entra' && auth.managedIdentity
++    : process.env.BEHAVIOUR_SENSOR_DISABLED !== '1' &&
++      readSensorProviderName() === 'foundry' &&
++      managedIdentityEnabled(
++        readEnvFile(['FOUNDRY_MANAGED_IDENTITY']).FOUNDRY_MANAGED_IDENTITY,
++      );
++  if (managedIdentity && containerNetworkMode() === 'open') {
 +    throw new Error(
 +      'FOUNDRY_MANAGED_IDENTITY cannot use CONTAINER_NETWORK=open because a container could obtain the VM identity token. Set CONTAINER_NETWORK=restricted.',
 +    );

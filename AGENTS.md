@@ -382,7 +382,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   against fake servers. For Foundry on an Azure VM, use a managed identity when
   the institution approves it. With `FOUNDRY_MANAGED_IDENTITY=1`, the host
   refuses to start if the network is open. This covers Foundry as a primary
-  provider, a backup or the enabled reply sensor's own provider.
+  provider, a backup or the enabled reply sensor's own provider. An incomplete
+  sensor setup does not lift this restriction while managed identity is on.
   Set `CONTAINER_NETWORK=restricted`. A service principal with a certificate is the
   next choice. An API key is for the case where the unit specifically approves
   holding and rotating that key. All three need the live checks.

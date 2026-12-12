@@ -144,6 +144,43 @@ describe('Foundry network at startup', () => {
       expect(await startupCheck(sensor, 'open')).not.toThrow();
     });
 
+    it('refuses managed identity even when the Foundry resource is missing', async () => {
+      expect(
+        await startupCheck(
+          {
+            SENSOR_PROVIDER: 'foundry',
+            FOUNDRY_AUTH_MODE: 'entra',
+            FOUNDRY_MANAGED_IDENTITY: 'ON',
+          },
+          'open',
+        ),
+      ).toThrow(refusal);
+    });
+
+    it('refuses a managed identity switch left on with the default auth mode', async () => {
+      vi.spyOn(os, 'platform').mockReturnValue('darwin');
+      expect(
+        await startupCheck({
+          SENSOR_PROVIDER: 'foundry',
+          ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
+          FOUNDRY_MANAGED_IDENTITY: '1',
+        }),
+      ).toThrow(refusal);
+    });
+
+    it('allows a sensor API key without a managed identity on an open network', async () => {
+      expect(
+        await startupCheck(
+          {
+            SENSOR_PROVIDER: 'foundry',
+            ANTHROPIC_FOUNDRY_RESOURCE: 'test-resource',
+            ANTHROPIC_FOUNDRY_API_KEY: 'test',
+          },
+          'open',
+        ),
+      ).not.toThrow();
+    });
+
     it('keeps incomplete API-key settings a sensor error only', async () => {
       expect(
         await startupCheck({ SENSOR_PROVIDER: 'foundry' }, 'open'),

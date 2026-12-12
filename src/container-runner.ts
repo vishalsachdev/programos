@@ -300,7 +300,7 @@ function buildVolumeMounts(
   // RC-018: pinned allowlist for the container's send_email precheck. Its
   // own READ-ONLY mount, so a prompt-injected agent cannot rewrite the
   // snapshot its tool judges from.
-  // Outside every writable mount (data/sessions/<group> is mounted writable
+  // Outside every writable mount (data/sessions/<group>/.claude is mounted writable
   // at /home/node/.claude), so no alias path can rewrite it.
   const allowlistSnapshotDir = path.join(
     DATA_DIR,
@@ -320,9 +320,8 @@ function buildVolumeMounts(
     readonly: true,
   });
 
-  // Copy agent-runner source into a per-group writable location so agents
-  // can customize it (add tools, change behavior) without affecting other
-  // groups. Recompiled on container startup via entrypoint.sh.
+  // Never reuse the old cache: a pre-upgrade container may still hold
+  // a writable mount of it. The entrypoint compiles into /tmp/dist.
   const agentRunnerSrc = path.join(
     projectRoot,
     'container',
@@ -333,27 +332,35 @@ function buildVolumeMounts(
     DATA_DIR,
     'sessions',
     group.folder,
-    'agent-runner-src',
+    'agent-runner-src-ro',
   );
-  if (fs.existsSync(agentRunnerSrc)) {
-    // Whole-tree staleness check (RC-018): any runner file newer than its
-    // cached copy, or absent from the cache, triggers a refresh.
-    const needsCopy = runnerSourceNeedsCopy(
-      agentRunnerSrc,
-      groupAgentRunnerDir,
-      forceRunnerRefresh,
-    );
-    if (needsCopy) {
-      // Wipe, don't overlay: a tampered or stale cache may contain extra
-      // files that a plain recursive copy would leave in place.
-      fs.rmSync(groupAgentRunnerDir, { recursive: true, force: true });
-      fs.cpSync(agentRunnerSrc, groupAgentRunnerDir, { recursive: true });
-    }
+  if (
+    !fs
+      .lstatSync(path.join(agentRunnerSrc, 'index.ts'), {
+        throwIfNoEntry: false,
+      })
+      ?.isFile()
+  ) {
+    throw new Error('Missing trusted agent runner source');
+  }
+
+  // Whole-tree staleness check (RC-018): any runner file newer than its
+  // cached copy, or absent from the cache, triggers a refresh.
+  const needsCopy = runnerSourceNeedsCopy(
+    agentRunnerSrc,
+    groupAgentRunnerDir,
+    forceRunnerRefresh,
+  );
+  if (needsCopy) {
+    // Wipe, don't overlay: a tampered or stale cache may contain extra
+    // files that a plain recursive copy would leave in place.
+    fs.rmSync(groupAgentRunnerDir, { recursive: true, force: true });
+    fs.cpSync(agentRunnerSrc, groupAgentRunnerDir, { recursive: true });
   }
   mounts.push({
     hostPath: groupAgentRunnerDir,
     containerPath: '/app/src',
-    readonly: false,
+    readonly: true,
   });
 
   // Additional mounts validated against external allowlist (tamper-proof from containers)

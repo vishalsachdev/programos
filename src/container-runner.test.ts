@@ -37,6 +37,8 @@ vi.mock('fs', async () => {
       ...actual,
       existsSync: vi.fn(() => false),
       mkdirSync: vi.fn(),
+      rmSync: vi.fn(),
+      cpSync: vi.fn(),
       writeFileSync: vi.fn(),
       readFileSync: vi.fn(() => ''),
       readdirSync: vi.fn(() => []),
@@ -152,6 +154,32 @@ describe('container-runner timeout behavior', () => {
 
   afterEach(() => {
     vi.useRealTimers();
+  });
+
+  it('refuses to spawn without the trusted runner source', async () => {
+    const cwd = vi
+      .spyOn(process, 'cwd')
+      .mockReturnValue('/missing-runner-project');
+    const calls = vi.mocked(spawn).mock.calls.length;
+    try {
+      const run = runContainerAgent(testGroup, testInput, () => {});
+      if (vi.mocked(spawn).mock.calls.length > calls) fakeProc.emit('close', 1);
+      await expect(run).rejects.toThrow(/runner source/);
+      expect(spawn).toHaveBeenCalledTimes(calls);
+    } finally {
+      cwd.mockRestore();
+    }
+  });
+
+  it('mounts a fresh runner path read-only', async () => {
+    const run = runContainerAgent(testGroup, testInput, () => {});
+    const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
+    fakeProc.emit('close', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    await run;
+    expect(args.filter((arg) => arg.includes(':/app/src'))).toEqual([
+      '/tmp/nanoclaw-test-data/sessions/test-group/agent-runner-src-ro:/app/src:ro',
+    ]);
   });
 
   it('registers a unique caller token, passes it to Claude, and revokes on close without logging it', async () => {

@@ -34,7 +34,7 @@ export interface TestSmtpBehaviour {
    * After the content: a refusal reply, `hang` (read it, never answer) or
    * `drop` (read it, then cut the connection without an answer).
    */
-  data?: Reply | 'hang' | 'drop';
+  data?: Reply | 'hang' | 'drop' | 'drop-during-body';
   /** Fail this many content attempts with `data`, then accept. */
   dataFailures?: number;
 }
@@ -155,6 +155,21 @@ export async function startTestSmtpServer(options: {
       callback();
     },
     onData(stream, session, callback) {
+      const disconnect = () => {
+        for (const connection of server.connections) {
+          (
+            connection as unknown as { _socket?: { destroy(): void } }
+          )._socket?.destroy();
+        }
+      };
+      if (state.behaviour.data === 'drop-during-body') {
+        // Cut the socket on the first chunk, before reading the final line.
+        stream.once('data', () => {
+          stream.pause();
+          disconnect();
+        });
+        return;
+      }
       const chunks: Buffer[] = [];
       stream.on('data', (chunk: Buffer) => chunks.push(chunk));
       stream.on('end', () => {
@@ -166,11 +181,7 @@ export async function startTestSmtpServer(options: {
             state.dataAttempts <= state.behaviour.dataFailures);
         if (failing && mode === 'hang') return;
         if (failing && mode === 'drop') {
-          for (const connection of server.connections) {
-            (
-              connection as unknown as { _socket?: { destroy(): void } }
-            )._socket?.destroy();
-          }
+          disconnect();
           return;
         }
         if (failing && typeof mode === 'object') {

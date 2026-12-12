@@ -24083,10 +24083,10 @@ index 0000000000000000000000000000000000000000..9a99cb5f1bdc0f150b6652cfcde2e61b
 +});
 diff --git a/src/outbound-email-smtp.test.ts b/src/outbound-email-smtp.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..a95629209e154b46b12e13898259559b69c5d984
+index 0000000000000000000000000000000000000000..5f6ac4b4c5f2a9b259b22a8be2a59c92d56a470f
 --- /dev/null
 +++ b/src/outbound-email-smtp.test.ts
-@@ -0,0 +1,1386 @@
+@@ -0,0 +1,1408 @@
 +/**
 + * The SMTP provider (OUTBOUND_MAIL_PROVIDER=smtp), through the REAL outbound
 + * path: outbox, delivery gate, recipient rules, audit log. The mail server is
@@ -24998,6 +24998,28 @@ index 0000000000000000000000000000000000000000..a95629209e154b46b12e13898259559b
 +      ]);
 +    });
 +
++    it('reports a cut during the body as unknown even when the server received only a prefix', async () => {
++      tls.behaviour = { data: 'drop-during-body' };
++      const message = {
++        ...EMAIL,
++        body: 'A line of placeholder text.\n'.repeat(8192),
++      };
++      const opts = options();
++      const result = await sendOutboundEmailResult(message, opts);
++      expect(result).toMatchObject({
++        status: 'failed',
++        retryable: false,
++        reason: expect.stringMatching(/^smtp-outcome-unknown:/),
++      });
++      expect(await sendOutboundEmailResult(message, opts)).toEqual(result);
++      expect(tls.connections).toBe(1);
++      expect(tls.dataAttempts).toBe(0); // no end-of-data marker
++      expect(tls.received).toHaveLength(0);
++      expect(shortfalls()).toEqual([
++        expect.objectContaining({ sent: [], missed: [PERSON] }),
++      ]);
++    });
++
 +    it('a connection cut after the content was written is also an unknown outcome', async () => {
 +      tls.behaviour = { data: 'drop' };
 +      const result = await sendOutboundEmailResult(EMAIL, options());
@@ -25475,7 +25497,7 @@ index 0000000000000000000000000000000000000000..a95629209e154b46b12e13898259559b
 +});
 diff --git a/src/outbound-email-smtp.ts b/src/outbound-email-smtp.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..7235037e1412cdcad7dddf75af5ea3fc5873a037
+index 0000000000000000000000000000000000000000..3d4f4acb4c85cf335809dd8bd1233dad980e1da5
 --- /dev/null
 +++ b/src/outbound-email-smtp.ts
 @@ -0,0 +1,559 @@
@@ -25506,8 +25528,8 @@ index 0000000000000000000000000000000000000000..7235037e1412cdcad7dddf75af5ea3fc
 + *     or after the content): retryable. The server said it took nothing.
 + *   - 5yz at any step: permanent.
 + *   - No reply (DNS failure, refused or dropped connection, TLS failure,
-+ *     timeout) before any message content was written: retryable.
-+ *   - No reply after message content was written: the outcome is unknown.
++ *     timeout) before the body starts streaming: retryable.
++ *   - No reply once content starts streaming: the outcome is unknown.
 + *     Permanent, reported as a shortfall for every recipient. SMTP has no
 + *     idempotency key, so a retry could deliver twice; the operator decides.
 + *
@@ -25734,8 +25756,8 @@ index 0000000000000000000000000000000000000000..7235037e1412cdcad7dddf75af5ea3fc
 +
 +/**
 + * Map one failed SMTP exchange onto retryable or permanent. `stage` is how
-+ * far the session got; `content` means message content was written to the
-+ * server, after which a missing reply leaves the outcome unknown.
++ * far the session got; `content` starts when the body stream is piped, even
++ * if the connection breaks before the final line reaches the server.
 + */
 +export function classifySmtpError(
 +  err: SmtpErrorLike,
@@ -30910,10 +30932,10 @@ index 0000000000000000000000000000000000000000..f76efb15c2a77afa1853b9baa3c2ef2b
 +reader.refresh({ force: true });
 diff --git a/src/test-support/smtp-test-server.ts b/src/test-support/smtp-test-server.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..3e2a1d7e760afb150b72e3992b4b074362de2dd9
+index 0000000000000000000000000000000000000000..6eb900a690b44da720c8329aa841e0a2a395418c
 --- /dev/null
 +++ b/src/test-support/smtp-test-server.ts
-@@ -0,0 +1,225 @@
+@@ -0,0 +1,236 @@
 +/**
 + * A local SMTP server for tests, inside the test process. It listens on
 + * 127.0.0.1 only, with a certificate made for the test run by the `openssl`
@@ -30950,7 +30972,7 @@ index 0000000000000000000000000000000000000000..3e2a1d7e760afb150b72e3992b4b0743
 +   * After the content: a refusal reply, `hang` (read it, never answer) or
 +   * `drop` (read it, then cut the connection without an answer).
 +   */
-+  data?: Reply | 'hang' | 'drop';
++  data?: Reply | 'hang' | 'drop' | 'drop-during-body';
 +  /** Fail this many content attempts with `data`, then accept. */
 +  dataFailures?: number;
 +}
@@ -31071,6 +31093,21 @@ index 0000000000000000000000000000000000000000..3e2a1d7e760afb150b72e3992b4b0743
 +      callback();
 +    },
 +    onData(stream, session, callback) {
++      const disconnect = () => {
++        for (const connection of server.connections) {
++          (
++            connection as unknown as { _socket?: { destroy(): void } }
++          )._socket?.destroy();
++        }
++      };
++      if (state.behaviour.data === 'drop-during-body') {
++        // Cut the socket on the first chunk, before reading the final line.
++        stream.once('data', () => {
++          stream.pause();
++          disconnect();
++        });
++        return;
++      }
 +      const chunks: Buffer[] = [];
 +      stream.on('data', (chunk: Buffer) => chunks.push(chunk));
 +      stream.on('end', () => {
@@ -31082,11 +31119,7 @@ index 0000000000000000000000000000000000000000..3e2a1d7e760afb150b72e3992b4b0743
 +            state.dataAttempts <= state.behaviour.dataFailures);
 +        if (failing && mode === 'hang') return;
 +        if (failing && mode === 'drop') {
-+          for (const connection of server.connections) {
-+            (
-+              connection as unknown as { _socket?: { destroy(): void } }
-+            )._socket?.destroy();
-+          }
++          disconnect();
 +          return;
 +        }
 +        if (failing && typeof mode === 'object') {

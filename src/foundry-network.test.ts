@@ -1,7 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const settings: Record<string, string> = {};
 vi.mock('./env.js', () => ({
@@ -26,6 +26,11 @@ async function startupCheck(env: Record<string, string>, network?: string) {
   const { assertFoundryNetwork } = await import('./model-provider.js');
   return assertFoundryNetwork;
 }
+
+beforeEach(() => {
+  vi.stubEnv('SENSOR_PROVIDER', undefined);
+  vi.stubEnv('BEHAVIOUR_SENSOR_DISABLED', undefined);
+});
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -103,6 +108,47 @@ describe('Foundry network at startup', () => {
       'open',
     );
     expect(check).not.toThrow();
+  });
+
+  describe('Foundry configured only for the reply sensor', () => {
+    const sensor = {
+      ...managed,
+      MODEL_PROVIDERS: 'anthropic',
+      ANTHROPIC_API_KEY: 'test',
+      SENSOR_PROVIDER: 'foundry',
+    };
+
+    it('refuses managed identity selected by the sensor on an open network', async () => {
+      expect(await startupCheck(sensor, 'open')).toThrow(refusal);
+    });
+
+    it('honours the process override on Docker Desktop', async () => {
+      vi.spyOn(os, 'platform').mockReturnValue('darwin');
+      vi.stubEnv('SENSOR_PROVIDER', 'Foundry');
+      expect(
+        await startupCheck({ ...sensor, SENSOR_PROVIDER: 'anthropic' }),
+      ).toThrow(refusal);
+    });
+
+    it('allows a restricted network', async () => {
+      expect(await startupCheck(sensor, 'restricted')).not.toThrow();
+    });
+
+    it('ignores a disabled sensor', async () => {
+      vi.stubEnv('BEHAVIOUR_SENSOR_DISABLED', '1');
+      expect(await startupCheck(sensor, 'open')).not.toThrow();
+    });
+
+    it('ignores Foundry when the process selects Anthropic', async () => {
+      vi.stubEnv('SENSOR_PROVIDER', 'anthropic');
+      expect(await startupCheck(sensor, 'open')).not.toThrow();
+    });
+
+    it('keeps incomplete API-key settings a sensor error only', async () => {
+      expect(
+        await startupCheck({ SENSOR_PROVIDER: 'foundry' }, 'open'),
+      ).not.toThrow();
+    });
   });
 
   it('checks before container startup or channel connection', () => {

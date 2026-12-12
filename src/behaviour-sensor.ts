@@ -29,11 +29,7 @@ import path from 'path';
 import { TIMEZONE } from './config.js';
 import { stripInternalTags } from './delivery-gate.js';
 import { readEnvFile } from './env.js';
-import {
-  messagesUrl,
-  readFoundrySettings,
-  readPrimaryProviderName,
-} from './model-provider.js';
+import { messagesUrl, readSensorProvider } from './model-provider.js';
 import { foundryBearerToken, FoundryAuth } from './foundry-auth.js';
 import { logger } from './logger.js';
 import { getRepoReader } from './repo-reader.js';
@@ -1134,26 +1130,17 @@ export interface SensorTarget {
  * missing; it never picks another destination instead.
  */
 export function resolveSensorTarget(): SensorTarget | { error: string } {
-  const provider = (
-    process.env.SENSOR_PROVIDER ||
-    readEnvFile(['SENSOR_PROVIDER']).SENSOR_PROVIDER ||
-    readPrimaryProviderName() ||
-    'anthropic'
-  ).toLowerCase();
+  const { provider, foundry } = readSensorProvider();
   if (provider === 'foundry') {
-    try {
-      const foundry = readFoundrySettings();
-      return logTarget({
-        provider,
-        url: messagesUrl(foundry.baseUrl),
-        keyHeader: foundry.keyHeader,
-        ...(foundry.auth.mode === 'api-key'
-          ? { apiKey: foundry.auth.apiKey }
-          : { foundryAuth: foundry.auth }),
-      });
-    } catch {
-      return { error: 'no-foundry-settings' };
-    }
+    if (!foundry) return { error: 'no-foundry-settings' };
+    return logTarget({
+      provider,
+      url: messagesUrl(foundry.baseUrl),
+      keyHeader: foundry.keyHeader,
+      ...(foundry.auth.mode === 'api-key'
+        ? { apiKey: foundry.auth.apiKey }
+        : { foundryAuth: foundry.auth }),
+    });
   }
   if (provider !== 'anthropic') return { error: 'unknown-sensor-provider' };
   const apiKey =

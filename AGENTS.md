@@ -381,7 +381,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   backup is a second place your team's mail goes, and the failover has run only
   against fake servers. For Foundry on an Azure VM, use a managed identity when
   the institution approves it. With `FOUNDRY_MANAGED_IDENTITY=1`, the host
-  refuses to start if the network is open, even for a backup Foundry provider.
+  refuses to start if the network is open. This covers Foundry as a primary
+  provider, a backup or the enabled reply sensor's own provider.
   Set `CONTAINER_NETWORK=restricted`. A service principal with a certificate is the
   next choice. An API key is for the case where the unit specifically approves
   holding and rotating that key. All three need the live checks.
@@ -742,7 +743,8 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   - Whatever the agent puts in a model request goes to the model provider.
   - **Foundry managed identity requires a restricted network.** On an open
     network a container could obtain the VM's token from its metadata service.
-    The host refuses to start if Foundry uses `FOUNDRY_MANAGED_IDENTITY=1`
+    The host refuses to start if the agent or the enabled reply sensor
+    uses Foundry with `FOUNDRY_MANAGED_IDENTITY=1`
     and the network is open, including by default on Docker Desktop.
     Set `CONTAINER_NETWORK=restricted` and still check that a container cannot
     reach `169.254.169.254` before accepting mail.

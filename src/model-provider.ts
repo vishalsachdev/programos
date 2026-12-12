@@ -209,6 +209,27 @@ export function readPrimaryProviderName(): string | null {
   return first ?? null;
 }
 
+// The sensor may select Foundry even when the agent uses only Anthropic.
+// Resolve its settings the same way at startup and when checking a reply.
+export function readSensorProvider(): {
+  provider: string;
+  foundry?: FoundrySettings;
+} {
+  const provider = (
+    process.env.SENSOR_PROVIDER ||
+    readEnvFile(['SENSOR_PROVIDER']).SENSOR_PROVIDER ||
+    readPrimaryProviderName() ||
+    'anthropic'
+  ).toLowerCase();
+  if (provider !== 'foundry') return { provider };
+  try {
+    return { provider, foundry: readFoundrySettings() };
+  } catch {
+    // Incomplete sensor settings disable the request, without stopping the host.
+    return { provider };
+  }
+}
+
 function positiveInt(raw: string | undefined, name: string, fallback: number) {
   if (raw === undefined) return fallback;
   if (!/^\d+$/.test(raw) || Number(raw) < 1)
@@ -309,7 +330,13 @@ export function getModelProviderConfig(): ModelProviderConfig {
 
 // Check even a backup provider before starting containers or accepting mail.
 export function assertFoundryNetwork(): void {
-  const auth = getModelProviderConfig().foundry?.auth;
+  const agent = getModelProviderConfig().foundry;
+  const foundry =
+    agent ??
+    (process.env.BEHAVIOUR_SENSOR_DISABLED === '1'
+      ? undefined
+      : readSensorProvider().foundry);
+  const auth = foundry?.auth;
   if (
     auth?.mode === 'entra' &&
     auth.managedIdentity &&

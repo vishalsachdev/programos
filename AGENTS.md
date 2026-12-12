@@ -725,7 +725,7 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     start while it is not. Set it (choice 8).
   - Whatever the agent puts in a model request goes to the model provider.
 - *Settings:* `CONTAINER_NETWORK`, `AGENT_WEB_TOOLS` (process, else .env; both
-  are read at start, so a change needs a restart); `CONTAINER_NETWORK_NAME`
+  are read at start, so even new containers keep the previous settings until the host restarts); `CONTAINER_NETWORK_NAME`
   (process; the Docker network's name, default `nanoclaw-agents`; change it only
   if the name is taken); `CREDENTIAL_PROXY_HOST` (process; used on the open
   network only).

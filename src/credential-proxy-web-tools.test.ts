@@ -1,3 +1,4 @@
+import { _resetWebToolsForTests } from './web-tools.js';
 /**
  * Credential proxy with web tools off: the check in src/web-tools.ts applied
  * to real requests, on the Anthropic route and on the Foundry route. Uses
@@ -125,6 +126,7 @@ describe('credential proxy, web tools off', () => {
   ];
 
   beforeEach(async () => {
+    _resetWebToolsForTests();
     vi.clearAllMocks();
     resetModelProviderState();
     anthropicSeen = [];

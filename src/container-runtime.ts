@@ -114,13 +114,14 @@ export function resolveContainerNetworkMode(
   return dockerDesktop ? 'open' : 'restricted';
 }
 
-/** Process environment first, then `.env`. Read on each call (tests stub it). */
+// Proxy startup resolves this first. Rebinding requires a host restart.
+let networkMode: ContainerNetworkMode | undefined;
 export function containerNetworkMode(): ContainerNetworkMode {
-  return resolveContainerNetworkMode(
+  return (networkMode ??= resolveContainerNetworkMode(
     process.env.CONTAINER_NETWORK ||
       readEnvFile(['CONTAINER_NETWORK']).CONTAINER_NETWORK,
     usesDockerDesktop(),
-  );
+  ));
 }
 
 /** Name of the internal Docker network used when the network is restricted. */
@@ -198,6 +199,7 @@ export function ensureRestrictedNetwork(): string {
 
 /** Test hook: forget the cached gateway address. */
 export function _resetRestrictedNetworkForTests(): void {
+  networkMode = undefined;
   restrictedGateway = undefined;
 }
 

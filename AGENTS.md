@@ -503,6 +503,12 @@ does nothing for them. `docs/setup-reference.md` has the full table.
   one mailbox. The separate reader needs its own private recovery directory,
   a public HTTPS notification address and a dedicated secret. It stores IDs
   and refetches mail on retry. Keep mail in the Inbox until processed.
+  Retries of a message end after fixed limits (3 tries, or 8 counted tries
+  or 7 days during an outage). The operator then gets one alert, through
+  `ADMIN_ALERT_ROUTE`, with the message's Graph ID, reason and receipt time.
+  Set up an alert route first. Processed IDs are forgotten after 90 days,
+  and mail received before that line is no longer accepted. These limits
+  are fixed in code, not settings (`docs/graph-intake.md`).
   Use an Azure managed identity where available or a certificate elsewhere.
   Never use an application password. ASK before registering a subscription.
 - *Graph settings:* `GRAPH_TENANT_ID`, `GRAPH_MAILBOX_ID`, `GRAPH_START_AT`,

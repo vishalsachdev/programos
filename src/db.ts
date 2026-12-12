@@ -310,6 +310,13 @@ function createSchema(database: Database.Database): void {
   } catch {
     /* column already exists */
   }
+  // Graph messages the operator was already told about (graph-report.ts).
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS graph_failure_alerts (
+      graph_id TEXT PRIMARY KEY,
+      alerted_at INTEGER NOT NULL
+    )
+  `);
 }
 
 export function initDatabase(): void {

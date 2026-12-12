@@ -742,8 +742,10 @@ does nothing for them. `docs/setup-reference.md` has the full table.
     **Never `open` on a cloud VM** (Azure, AWS, Google Cloud, Oracle). The VM's
     metadata service at `169.254.169.254` gives a token for any identity
     attached to the VM to whatever reaches it, even an identity ProgramOS is
-    not set to use. The host's start-up check reads settings only and cannot
-    see such an identity (issue 111).
+    not set to use. On `open`, the host asks that address at each start (at
+    most one second) and refuses to start if anything answers (issue 111).
+    It cannot see whether a container reaches it on `restricted`: First
+    start, step 9 checks that.
 - *Options for web tools (`AGENT_WEB_TOOLS`):* unset (off) or `1` (on). A web
   search is run by the model provider, so the agent's query leaves through the
   proxy even on the restricted network. Web fetch and `agent-browser` also need

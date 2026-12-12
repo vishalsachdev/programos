@@ -11942,16 +11942,23 @@ index 2e9a42f5214e971a55d369ccee830e4f5b1c960f..1b4c7c5d9aa46943262632d2179cb1c7
      makeDb(hostDb, ['keep-me']);
 diff --git a/src/cloud-metadata.test.ts b/src/cloud-metadata.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..aecf1a407825eb4b0bc635562956fef635df5c4f
+index 0000000000000000000000000000000000000000..353330e4dd8cdfae5ecc331e7bccca4f55eed996
 --- /dev/null
 +++ b/src/cloud-metadata.test.ts
-@@ -0,0 +1,71 @@
-+import { describe, expect, it } from 'vitest';
+@@ -0,0 +1,164 @@
++import fs from 'fs';
++import http from 'http';
++import type { AddressInfo } from 'net';
++import path from 'path';
++import { describe, expect, it, vi } from 'vitest';
 +
 +import {
++  assertCloudMetadataClosed,
 +  CLOUD_METADATA_ADDRESS,
 +  METADATA_PROBE,
++  METADATA_STARTUP_LIMIT_MS,
 +  metadataAdvice,
++  metadataAnswers,
 +  metadataVerdict,
 +} from './cloud-metadata.js';
 +
@@ -12017,12 +12024,98 @@ index 0000000000000000000000000000000000000000..aecf1a407825eb4b0bc635562956fef6
 +    ).toContain('curl: not found');
 +  });
 +});
++
++// Owner's decision on issue 111 (option 2): on an open network the host
++// probes the address at start-up and refuses to start if anything answers.
++describe('the start-up probe on an open network', () => {
++  const serve = (answer: boolean) =>
++    new Promise<{ port: number; seen: string[]; close: () => void }>(
++      (resolve) => {
++        const seen: string[] = [];
++        const server = http.createServer((req, res) => {
++          seen.push(String(req.headers.metadata));
++          if (answer) res.writeHead(400).end('{}');
++          // else: accept and never answer
++        });
++        server.listen(0, '127.0.0.1', () =>
++          resolve({
++            port: (server.address() as AddressInfo).port,
++            seen,
++            close: () => {
++              server.closeAllConnections();
++              server.close();
++            },
++          }),
++        );
++      },
++    );
++
++  it('waits at most one second', () => {
++    expect(METADATA_STARTUP_LIMIT_MS).toBe(1000);
++  });
++
++  it('counts any HTTP answer, sent with the Azure header and no proxy', async () => {
++    vi.stubEnv('http_proxy', 'http://127.0.0.1:9');
++    vi.stubEnv('HTTP_PROXY', 'http://127.0.0.1:9');
++    const stand = await serve(true);
++    try {
++      expect(
++        await metadataAnswers({ host: '127.0.0.1', port: stand.port }),
++      ).toBe(true);
++      expect(stand.seen).toEqual(['true']);
++    } finally {
++      stand.close();
++      vi.unstubAllEnvs();
++    }
++  });
++
++  it('counts no answer within the limit, or a closed port, as none', async () => {
++    const silent = await serve(false);
++    const started = Date.now();
++    try {
++      expect(
++        await metadataAnswers({
++          host: '127.0.0.1',
++          port: silent.port,
++          timeoutMs: 200,
++        }),
++      ).toBe(false);
++      expect(Date.now() - started).toBeLessThan(1500);
++    } finally {
++      silent.close();
++    }
++    expect(await metadataAnswers({ host: '127.0.0.1', port: 9 })).toBe(false);
++  });
++
++  it('refuses to start on an open network when it answers, and only then', async () => {
++    await expect(
++      assertCloudMetadataClosed('open', async () => true),
++    ).rejects.toThrow(/169\.254\.169\.254.*CONTAINER_NETWORK=restricted/s);
++    await expect(
++      assertCloudMetadataClosed('open', async () => false),
++    ).resolves.toBeUndefined();
++    const probe = vi.fn(async () => true);
++    await expect(
++      assertCloudMetadataClosed('restricted', probe),
++    ).resolves.toBeUndefined();
++    expect(probe).not.toHaveBeenCalled();
++  });
++
++  it('runs before containers start or channels connect', () => {
++    const source = fs.readFileSync(path.join(__dirname, 'index.ts'), 'utf8');
++    const main = source.slice(source.indexOf('async function main()'));
++    const check = main.indexOf('await assertCloudMetadataClosed();');
++    expect(check).toBeGreaterThan(0);
++    expect(check).toBeLessThan(main.indexOf('ensureContainerSystemRunning();'));
++    expect(check).toBeLessThan(main.indexOf('.connect('));
++  });
++});
 diff --git a/src/cloud-metadata.ts b/src/cloud-metadata.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..94319fa15698f694d27a56370ebdf8ce9cd04f46
+index 0000000000000000000000000000000000000000..18f0e19d8b6fae18a381635a42d7163dba6b1fda
 --- /dev/null
 +++ b/src/cloud-metadata.ts
-@@ -0,0 +1,51 @@
+@@ -0,0 +1,126 @@
 +/**
 + * The cloud metadata address, checked from inside the agent container by
 + * scripts/check-container-egress.ts (issue 111).
@@ -12034,7 +12127,15 @@ index 0000000000000000000000000000000000000000..94319fa15698f694d27a56370ebdf8ce
 + * the same address. The host's start-up check reads settings only and cannot
 + * see such an identity, so the container network must keep it out of reach.
 + */
++import http from 'http';
++
++import {
++  containerNetworkMode,
++  type ContainerNetworkMode,
++} from './container-runtime.js';
++
 +export const CLOUD_METADATA_ADDRESS = '169.254.169.254';
++const METADATA_PATH = '/metadata/instance?api-version=2021-02-01';
 +
 +/**
 + * Shell for the agent image. Prints `status=<code>` on its own line: an HTTP
@@ -12045,7 +12146,7 @@ index 0000000000000000000000000000000000000000..94319fa15698f694d27a56370ebdf8ce
 +export const METADATA_PROBE =
 +  "curl -s -m 5 --noproxy '*' -o /dev/null -w 'status=%{http_code}\\n' " +
 +  "-H 'Metadata: true' " +
-+  `'http://${CLOUD_METADATA_ADDRESS}/metadata/instance?api-version=2021-02-01'`;
++  `'http://${CLOUD_METADATA_ADDRESS}${METADATA_PATH}'`;
 +
 +/**
 + * `answered`: some metadata service is reachable (any HTTP status counts;
@@ -12073,6 +12174,73 @@ index 0000000000000000000000000000000000000000..94319fa15698f694d27a56370ebdf8ce
 +  if (mode === 'open')
 +    return 'A cloud metadata service answers. On Azure it gives a token for any identity attached to the VM, even one ProgramOS does not use. Set CONTAINER_NETWORK=restricted, restart the host and run this check again.';
 +  return 'A cloud metadata service answers even on the restricted network: on this machine it does not keep the container from the address. Do not accept mail. Block container traffic to the address on the host, run this check again, and report it (issue 111).';
++}
++
++/**
++ * Owner's decision on issue 111 (option 2): on an open network the host asks
++ * the address itself at start-up and waits this long at most. Off-cloud it
++ * can use the whole limit at each start (measured on a Mac, 2026-12-12).
++ */
++export const METADATA_STARTUP_LIMIT_MS = 1000;
++
++/**
++ * True when anything gives an HTTP answer at the metadata address within the
++ * limit. Node's http module reads no proxy settings, so this asks the address
++ * itself. A connection that never answers, a refusal or no route is false.
++ */
++export function metadataAnswers({
++  host = CLOUD_METADATA_ADDRESS,
++  port = 80,
++  timeoutMs = METADATA_STARTUP_LIMIT_MS,
++}: {
++  host?: string;
++  port?: number;
++  timeoutMs?: number;
++} = {}): Promise<boolean> {
++  return new Promise((resolve) => {
++    let done = false;
++    const finish = (answered: boolean) => {
++      if (done) return;
++      done = true;
++      clearTimeout(timer);
++      req.destroy();
++      resolve(answered);
++    };
++    const req = http.request(
++      {
++        host,
++        port,
++        path: METADATA_PATH,
++        headers: { Metadata: 'true' },
++        agent: false,
++      },
++      (res) => {
++        res.resume();
++        finish(true);
++      },
++    );
++    const timer = setTimeout(() => finish(false), timeoutMs);
++    req.on('error', () => finish(false));
++    req.end();
++  });
++}
++
++/**
++ * Stops the start on an open container network when a cloud metadata service
++ * answers: on Azure it gives a token for any identity attached to the VM,
++ * even one ProgramOS is not set to use. The restricted network is not probed.
++ */
++export async function assertCloudMetadataClosed(
++  mode: ContainerNetworkMode = containerNetworkMode(),
++  answers: () => Promise<boolean> = () => metadataAnswers(),
++): Promise<void> {
++  if (mode !== 'open') return;
++  if (await answers())
++    throw new Error(
++      `A cloud metadata service answers at ${CLOUD_METADATA_ADDRESS}, and the container network is open. ` +
++        'On a cloud VM it gives a token for any identity attached to the machine to any container. ' +
++        'Set CONTAINER_NETWORK=restricted.',
++    );
 +}
 diff --git a/src/config.ts b/src/config.ts
 index c4c5543928a92309d50c25511c4937b287a2f666..fa3ae0aac1cd440180d7c6aad6c94514ce79f22d 100644
@@ -22188,7 +22356,7 @@ index 0000000000000000000000000000000000000000..8d5ed4ff95e4e60490caee25e48a6e1e
 +  );
 +}
 diff --git a/src/index.ts b/src/index.ts
-index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04faf19edcf 100644
+index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..a4a4c91c5ac3e91e86fe3d04c7306d83b4f1bee8 100644
 --- a/src/index.ts
 +++ b/src/index.ts
 @@ -12,7 +12,15 @@ import {
@@ -22224,11 +22392,12 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    getLastBotMessageTimestamp,
    getMessagesSince,
    getNewMessages,
-@@ -47,7 +56,11 @@ import {
+@@ -47,7 +56,12 @@ import {
    storeChatMetadata,
    storeMessage,
  } from './db.js';
 -import { readEnvFile } from './env.js';
++import { assertCloudMetadataClosed } from './cloud-metadata.js';
 +import { checkEnvFilePermissions, readEnvFile } from './env.js';
 +import {
 +  assertFoundryNetwork,
@@ -22237,7 +22406,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
  import { GroupQueue } from './group-queue.js';
  import {
    readGroupTemplate,
-@@ -61,7 +74,6 @@ import {
+@@ -61,7 +75,6 @@ import {
    trustedBodyAddressesFromContext,
    formatGateRefusal,
    type DeliveryGateContext,
@@ -22245,7 +22414,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    setDeliveryShortfallAlerter,
    warnIfShortReply,
  } from './delivery-gate.js';
-@@ -76,6 +88,7 @@ import {
+@@ -76,6 +89,7 @@ import {
    loadSenderAllowlist,
    shouldDropMessage,
  } from './sender-allowlist.js';
@@ -22253,7 +22422,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
  import { startSessionCleanup } from './session-cleanup.js';
  import { startDeliveryCheck } from './email-delivery-check.js';
  import { startSchedulerLoop } from './task-scheduler.js';
-@@ -90,6 +103,7 @@ import { prepareWorkingContext } from './working-context.js';
+@@ -90,6 +104,7 @@ import { prepareWorkingContext } from './working-context.js';
  import { logger } from './logger.js';
  import {
    flushAuditLog,
@@ -22261,7 +22430,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    logCcContextSuppressionOnce,
    logDeadLetterOnce,
    logDeliveryProblem,
-@@ -111,6 +125,7 @@ import { resolveEmailGateContext } from './email-gate-context.js';
+@@ -111,6 +126,7 @@ import { resolveEmailGateContext } from './email-gate-context.js';
  import { buildRecentWorkSection } from './recent-work.js';
  import {
    clearDeliveryState,
@@ -22269,7 +22438,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    loadDeliveryState,
    saveDeliveryState,
  } from './delivery-state.js';
-@@ -121,10 +136,19 @@ import {
+@@ -121,10 +137,19 @@ import {
    type SentAuditArgs,
  } from './delivery-processor.js';
  import { stripMarkdown } from './email-format.js';
@@ -22289,7 +22458,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
  
  let lastTimestamp = '';
  let sessions: Record<string, string> = {};
-@@ -134,7 +158,7 @@ let messageLoopRunning = false;
+@@ -134,7 +159,7 @@ let messageLoopRunning = false;
  
  const channels: Channel[] = [];
  const queue = new GroupQueue();
@@ -22298,7 +22467,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    logger.error({ text }, 'Alert channel is not initialized');
    // Never resolve silently: an unsent alert must not look delivered to the
    // shortfall-replay layer, which deletes an alert only on confirmation.
-@@ -583,18 +607,22 @@ function auditPreparedSent(args: SentAuditArgs): AuditWriteResult {
+@@ -583,18 +608,22 @@ function auditPreparedSent(args: SentAuditArgs): AuditWriteResult {
              );
              return 'write-failed' as const;
            }
@@ -22333,7 +22502,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
          })();
  
    if (auditResult === 'written') {
-@@ -647,6 +675,9 @@ async function runAgent(
+@@ -647,6 +676,9 @@ async function runAgent(
      if (output.result !== null && output.result !== undefined) {
        sawUsableResult = true;
      }
@@ -22343,7 +22512,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
      if (onOutput) await onOutput(output);
    };
  
-@@ -689,6 +720,9 @@ async function runAgent(
+@@ -689,6 +721,9 @@ async function runAgent(
      .join('\n\n');
  
    try {
@@ -22353,7 +22522,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
      const imageAttachments =
        agentMode === 'normal' ? parseImageReferences(prompt) : [];
  
-@@ -866,16 +900,65 @@ function ensureContainerSystemRunning(): void {
+@@ -866,16 +901,68 @@ function ensureContainerSystemRunning(): void {
  }
  
  async function main(): Promise<void> {
@@ -22368,6 +22537,9 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
 +  // OUTBOUND_MAIL_PROVIDER=smtp: only an encrypted, authenticated submission.
 +  assertOutboundMailConfigured();
 +  assertFoundryNetwork();
++  // Open network only: a metadata service that answers stops the start, even
++  // for a VM identity ProgramOS does not use (issue 111). At most one second.
++  await assertCloudMetadataClosed();
 +
 +  // EMAIL_AUTH_*: read once from the process environment and `.env`, a
 +  // value the host does not know stops it, and the mode in effect is logged.
@@ -22420,7 +22592,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    );
  
    // Graceful shutdown handlers
-@@ -1028,7 +1111,10 @@ async function main(): Promise<void> {
+@@ -1028,7 +1115,10 @@ async function main(): Promise<void> {
    // fire-and-forget catch it themselves; the shortfall-alert replay layer needs
    // the rejection, because a swallowed failure there reads as a confirmed
    // delivery and drops the alert permanently (round-3 review P1).
@@ -22432,7 +22604,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
      const alertJid = resolveDeadLetterJid();
      const alertChannel = findChannel(channels, alertJid);
      if (!alertChannel) {
-@@ -1044,18 +1130,36 @@ async function main(): Promise<void> {
+@@ -1044,18 +1134,36 @@ async function main(): Promise<void> {
        throw new Error(`Alert delivery failed: ${outcome.reason}`);
      }
    };
@@ -22472,7 +22644,7 @@ index 080c587b140c487bfb6acb5cd8ee4d648cfa7ab0..124bdbd1ee610de3ec2209a1cd81b04f
    /**
     * G46-gated send for non-streaming paths (scheduler forwards, IPC
     * messages): validates against the owning channel's declared profile.
-@@ -1143,12 +1247,21 @@ async function main(): Promise<void> {
+@@ -1143,12 +1251,21 @@ async function main(): Promise<void> {
      },
    });
    startSessionCleanup();

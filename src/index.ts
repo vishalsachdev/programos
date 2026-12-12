@@ -56,6 +56,7 @@ import {
   storeChatMetadata,
   storeMessage,
 } from './db.js';
+import { assertCloudMetadataClosed } from './cloud-metadata.js';
 import { checkEnvFilePermissions, readEnvFile } from './env.js';
 import {
   assertFoundryNetwork,
@@ -911,6 +912,9 @@ async function main(): Promise<void> {
   // OUTBOUND_MAIL_PROVIDER=smtp: only an encrypted, authenticated submission.
   assertOutboundMailConfigured();
   assertFoundryNetwork();
+  // Open network only: a metadata service that answers stops the start, even
+  // for a VM identity ProgramOS does not use (issue 111). At most one second.
+  await assertCloudMetadataClosed();
 
   // EMAIL_AUTH_*: read once from the process environment and `.env`, a
   // value the host does not know stops it, and the mode in effect is logged.

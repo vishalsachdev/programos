@@ -17,6 +17,7 @@
 
 - [ ] `npm run format:check`
 - [ ] `npx tsc --noEmit`
+- [ ] `npm run lint` (no errors)
 - [ ] `npx vitest run` (state the count of passing tests; none skipped, deleted or weakened)
 - [ ] `python3 -B -m unittest discover scripts/upstream-sync`
 - [ ] `python3 scripts/upstream-sync/repo_patch.py --check`

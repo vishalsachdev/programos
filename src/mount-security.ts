@@ -9,7 +9,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { HOST_CONFIG_DIR, MOUNT_ALLOWLIST_PATH } from './config.js';
+import { HOST_CONFIG_DIR, MOUNT_ALLOWLIST_PATH, STORE_DIR } from './config.js';
 import { logger } from './logger.js';
 import { AdditionalMount, AllowedRoot, MountAllowlist } from './types.js';
 
@@ -206,6 +206,55 @@ function reachesHostConfigDir(realPath: string): boolean {
 }
 
 /**
+ * True when `realPath` is the operational store (store/), sits inside it, or
+ * contains it. The store holds the host's outbox, delivery state, tasks and
+ * registered groups, and only the host writes it: an additional mount must
+ * never be a second, writable way into it.
+ *
+ * Folders are compared by identity (device and inode), not by how a path is
+ * spelled, so a second name for the store (a bind mount, a case-insensitive
+ * filesystem) still counts. Any lookup that fails counts as an overlap. The
+ * one exception is a store that does not exist yet (the host creates it at
+ * its first start): then only a mount that contains its future place overlaps.
+ */
+function overlapsStore(realPath: string): boolean {
+  const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;
+  try {
+    const target = fs.statSync(realPath);
+    const store = fs.statSync(STORE_DIR, { throwIfNoEntry: false });
+    if (store) {
+      // The mount is the store or sits inside it: one of its folders is the
+      // store. The mount contains the store: one of the store's folders is
+      // the mount.
+      return (
+        ancestors(realPath).some((dir) => same(fs.statSync(dir), store)) ||
+        ancestors(fs.realpathSync(STORE_DIR)).some((dir) =>
+          same(fs.statSync(dir), target),
+        )
+      );
+    }
+    // A link that leads nowhere is not "no store": fail closed.
+    if (fs.lstatSync(STORE_DIR, { throwIfNoEntry: false })) return true;
+    return ancestors(path.resolve(STORE_DIR)).some((dir) => {
+      const stat = fs.statSync(dir, { throwIfNoEntry: false });
+      return stat !== undefined && same(stat, target);
+    });
+  } catch {
+    return true;
+  }
+}
+
+/** A folder and every folder above it, up to the filesystem root. */
+function ancestors(dir: string): string[] {
+  const chain = [path.resolve(dir)];
+  for (;;) {
+    const parent = path.dirname(chain[chain.length - 1]);
+    if (parent === chain[chain.length - 1]) return chain;
+    chain.push(parent);
+  }
+}
+
+/**
  * Validate the container path to prevent escaping /workspace/extra/
  */
 function isValidContainerPath(containerPath: string): boolean {
@@ -336,6 +385,13 @@ export function validateMount(
           root: allowedRoot.path,
         },
         'Mount forced to read-only - root does not allow read-write',
+      );
+    } else if (overlapsStore(realPath)) {
+      // The operational store stays host-owned whatever the allowlist says.
+      effectiveReadonly = true;
+      logger.warn(
+        { mount: mount.hostPath },
+        'Mount forced to read-only - it overlaps the operational store',
       );
     } else {
       // Read-write allowed

@@ -1,20 +1,20 @@
 # Runtime procedures
 
 Created: 2026-11-15
-Last Updated: 2026-11-15
+Last Updated: 2026-12-15
 
 ## Container Mounts
 
-Main has read-only access to the project, read-write access to the store (SQLite DB), and read-write access to its group folder:
+Main has read-only access to the project, read-only access to the store (SQLite DB), and read-write access to its group folder. Only the host writes the store: ask for a change with an IPC tool (`schedule_task`, `update_task`, `register_group` and the others), never with direct SQL:
 
 | Container Path | Host Path | Access |
 |----------------|-----------|--------|
 | `/workspace/project` | Project root | read-only |
-| `/workspace/project/store` | `store/` | read-write |
+| `/workspace/project/store` | `store/` | read-only |
 | `/workspace/group` | `groups/main/` | read-write |
 
 Key paths inside the container:
-- `/workspace/project/store/messages.db` - SQLite database (read-write)
+- `/workspace/project/store/messages.db` - SQLite database (read-only, for diagnostics)
 - `/workspace/project/store/messages.db` (registered_groups table) - Group config
 - `/workspace/project/groups/` - All group folders
 

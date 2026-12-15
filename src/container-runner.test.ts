@@ -117,6 +117,7 @@ import { spawn } from 'child_process';
 import { logger } from './logger.js';
 import { registerProxyCaller, revokeProxyCaller } from './credential-proxy.js';
 import { writeFileInTree } from './host-fs-safety.js';
+import { validateAdditionalMounts } from './mount-security.js';
 import {
   runContainerAgent,
   ContainerOutput,
@@ -203,6 +204,77 @@ describe('container-runner timeout behavior', () => {
     expect(JSON.stringify(vi.mocked(writeFileInTree).mock.calls)).not.toContain(
       token,
     );
+  });
+
+  it('mounts the operational store read-only in a main turn', async () => {
+    const resultPromise = runContainerAgent(
+      testGroup,
+      { ...testInput, isMain: true },
+      () => {},
+    );
+    const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
+    expect(
+      args.filter((arg) => arg.includes(':/workspace/project/store')),
+    ).toEqual([`${process.cwd()}/store:/workspace/project/store:ro`]);
+    fakeProc.emit('close', 0);
+    await vi.advanceTimersByTimeAsync(10);
+    await resultPromise;
+  });
+
+  describe('delivery-repair turn', () => {
+    const extraMount = {
+      hostPath: '/srv/kb-checkout',
+      containerPath: '/workspace/extra/kb-checkout',
+      readonly: false,
+    };
+    const groupWithMount: RegisteredGroup = {
+      ...testGroup,
+      containerConfig: {
+        additionalMounts: [{ hostPath: '/srv/kb-checkout', readonly: false }],
+      },
+    };
+
+    async function volumesFor(agentMode: 'normal' | 'delivery-repair') {
+      vi.mocked(validateAdditionalMounts).mockReturnValueOnce([
+        { ...extraMount },
+      ]);
+      const resultPromise = runContainerAgent(
+        groupWithMount,
+        { ...testInput, isMain: true, agentMode },
+        () => {},
+      );
+      const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
+      fakeProc.emit('close', 0);
+      await vi.advanceTimersByTimeAsync(10);
+      await resultPromise;
+      return args.filter((_, i) => i > 0 && args[i - 1] === '-v');
+    }
+
+    it('keeps the normal writable mounts in a normal turn', async () => {
+      // Control for the test below: the same group and mount, normal mode.
+      const volumes = await volumesFor('normal');
+      expect(volumes).toContain(
+        '/srv/kb-checkout:/workspace/extra/kb-checkout',
+      );
+      expect(volumes.some((v) => v.endsWith(':/workspace/group'))).toBe(true);
+    });
+
+    it('mounts everything read-only except the IPC and session dirs', async () => {
+      const volumes = await volumesFor('delivery-repair');
+      expect(volumes).toContain(
+        '/srv/kb-checkout:/workspace/extra/kb-checkout:ro',
+      );
+      expect(volumes.some((v) => v.endsWith(':/workspace/group:ro'))).toBe(
+        true,
+      );
+      expect(
+        volumes.some((v) => v.endsWith(':/workspace/project/store:ro')),
+      ).toBe(true);
+      const writable = volumes
+        .filter((v) => !v.endsWith(':ro'))
+        .map((v) => v.split(':')[1]);
+      expect(writable.sort()).toEqual(['/home/node/.claude', '/workspace/ipc']);
+    });
   });
 
   it('mounts saved Telegram sources read-only and only for the current group', async () => {
@@ -367,6 +439,47 @@ describe('container agent mode contract', () => {
     const hostSource = actualFs.readFileSync('src/container-runner.ts', 'utf8');
     expect(hostSource).toContain(
       "input.forceRunnerRefresh === true || input.agentMode === 'delivery-repair'",
+    );
+  });
+
+  it('removes the tools from a delivery-repair turn, not only their approval', async () => {
+    // allowedTools: [] only withdraws the automatic approval; under
+    // bypassPermissions every built-in tool would still run.
+    const runnerModule = '../container/agent-runner/src/repair-safety.js';
+    const { deliveryRepairOptions } = await import(
+      /* @vite-ignore */ runnerModule
+    );
+    const o = deliveryRepairOptions(true);
+    expect(o.tools).toEqual([]);
+    expect(o.allowedTools).toEqual([]);
+    for (const tool of [
+      'Bash',
+      'Write',
+      'Edit',
+      'MultiEdit',
+      'NotebookEdit',
+      'Task',
+      'WebFetch',
+      'WebSearch',
+    ]) {
+      expect(o.disallowedTools).toContain(tool);
+    }
+    expect(o.permissionMode).toBe('default');
+    expect(o.allowDangerouslySkipPermissions).toBe(false);
+    expect(o.settingSources).toEqual([]);
+    expect(o.mcpServers).toEqual({});
+    expect(o.strictMcpConfig).toBe(true);
+    expect(deliveryRepairOptions(false)).toEqual({});
+
+    // Spread last into the query options, so it wins over the bypass and
+    // the normal tool list.
+    const actualFs = await vi.importActual<typeof import('fs')>('fs');
+    const source = actualFs.readFileSync(
+      'container/agent-runner/src/index.ts',
+      'utf8',
+    );
+    expect(source).toMatch(
+      /\.\.\.deliveryRepairOptions\(isDeliveryRepair\),\s*\},\s*\}\)\)/,
     );
   });
 });

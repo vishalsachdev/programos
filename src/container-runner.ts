@@ -130,6 +130,7 @@ function buildVolumeMounts(
   group: RegisteredGroup,
   isMain: boolean,
   forceRunnerRefresh = false,
+  deliveryRepair = false,
 ): VolumeMount[] {
   const mounts: VolumeMount[] = [];
   const projectRoot = process.cwd();
@@ -148,7 +149,7 @@ function buildVolumeMounts(
 
   if (isMain) {
     // Main gets the project root read-only. Writable paths the agent needs
-    // (store, group folder, IPC, .claude/) are mounted separately below.
+    // (group folder, IPC, .claude/) are mounted separately below.
     // Read-only prevents the agent from modifying host application code
     // (src/, dist/, package.json, etc.) which would bypass the sandbox
     // entirely on next restart.
@@ -169,13 +170,14 @@ function buildVolumeMounts(
       });
     }
 
-    // Main gets writable access to the store (SQLite DB) so it can
-    // query and write to the database directly.
+    // The store (SQLite: outbox, delivery state, tasks, registered groups)
+    // is read-only for diagnostics. Only the host writes it; the agent asks
+    // for changes through its IPC tools.
     const storeDir = path.join(projectRoot, 'store');
     mounts.push({
       hostPath: storeDir,
       containerPath: '/workspace/project/store',
-      readonly: false,
+      readonly: true,
     });
 
     // Main also gets its group folder as the working directory
@@ -369,7 +371,7 @@ function buildVolumeMounts(
       group.containerConfig.additionalMounts,
       group.name,
       isMain,
-    );
+    ).map((m) => (deliveryRepair ? { ...m, readonly: true } : m));
     // No extra mount may reach a host-owned git repository, and a container
     // that has the checkout writable gets the host's read-only export to
     // pull from (host-repo.ts).
@@ -377,7 +379,19 @@ function buildVolumeMounts(
     mounts.push(...safeMounts, ...exportMountsFor(safeMounts));
   }
 
-  return mounts;
+  if (!deliveryRepair) return mounts;
+  // A delivery-repair turn only reformats a rejected reply, and its input is
+  // shaped by inbound mail. Nothing it can reach is writable except the two
+  // paths the runner itself needs: the IPC dir (input and close sentinel)
+  // and the SDK session dir. The runner also removes every tool from the
+  // turn (container/agent-runner/src/repair-safety.ts); this is the host-side
+  // layer behind it.
+  return mounts.map((m) =>
+    m.containerPath === '/workspace/ipc' ||
+    m.containerPath === '/home/node/.claude'
+      ? m
+      : { ...m, readonly: true },
+  );
 }
 
 function buildContainerArgs(
@@ -506,6 +520,7 @@ export async function runContainerAgent(
     group,
     input.isMain,
     input.forceRunnerRefresh === true || input.agentMode === 'delivery-repair',
+    input.agentMode === 'delivery-repair',
   );
   const safeName = group.folder.replace(/[^a-zA-Z0-9-]/g, '-');
   const containerName = `nanoclaw-${safeName}-${Date.now()}`;

@@ -155,7 +155,7 @@ Each value is a whole number of days. `0`, or no line, keeps everything; that is
 
 The host supplies the runner code read-only at `/app/src` for every group. Stop all agent containers before upgrading from a writable runner cache (deployment step 8).
 
-Two files are not in `.env`: `~/.config/nanoclaw/mount-allowlist.json` (which folders a container may mount) and `~/.config/nanoclaw/sender-allowlist.json` (which chat senders may trigger the agent; missing or invalid means nobody). `AGENTS.md`, "First start", steps 2 and 3, sets them up.
+Two files are not in `.env`: `~/.config/nanoclaw/mount-allowlist.json` (which folders a container may mount) and `~/.config/nanoclaw/sender-allowlist.json` (which chat senders may trigger the agent; missing or invalid means nobody). `AGENTS.md`, "First start", steps 2 and 3, sets them up. Do not bind-mount `store/` into a folder that the mount allowlist makes writable: the host does not detect that second path, and an agent could then change the database.
 
 `LOG_LEVEL` (process) is not in the settings example. Leave it unset: at `debug` or `trace` the run logs hold full prompts ([`data-handling.md`](./data-handling.md)).
 

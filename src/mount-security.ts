@@ -216,6 +216,9 @@ function reachesHostConfigDir(realPath: string): boolean {
  * filesystem) still counts. Any lookup that fails counts as an overlap. The
  * one exception is a store that does not exist yet (the host creates it at
  * its first start): then only a mount that contains its future place overlaps.
+ *
+ * Not checked: a second mount of the store that an operator made INSIDE an
+ * unrelated folder. Do not bind-mount store/ into a folder an agent can write.
  */
 function overlapsStore(realPath: string): boolean {
   const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;

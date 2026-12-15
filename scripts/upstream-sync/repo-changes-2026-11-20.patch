@@ -24705,7 +24705,7 @@ index 0000000000000000000000000000000000000000..c656eb336a5d56a952b9587c1b69ae90
 +  });
 +});
 diff --git a/src/mount-security.ts b/src/mount-security.ts
-index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..b9722d08afd777505c23363cdfc7dcc6fb1cef13 100644
+index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..fd8c2f8427a5a67fed090d2f6323cc429d40b740 100644
 --- a/src/mount-security.ts
 +++ b/src/mount-security.ts
 @@ -9,7 +9,7 @@
@@ -24717,7 +24717,7 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..b9722d08afd777505c23363cdfc7dcc6
  import { logger } from './logger.js';
  import { AdditionalMount, AllowedRoot, MountAllowlist } from './types.js';
  
-@@ -191,6 +191,69 @@ function findAllowedRoot(
+@@ -191,6 +191,72 @@ function findAllowedRoot(
    return null;
  }
  
@@ -24746,6 +24746,9 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..b9722d08afd777505c23363cdfc7dcc6
 + * filesystem) still counts. Any lookup that fails counts as an overlap. The
 + * one exception is a store that does not exist yet (the host creates it at
 + * its first start): then only a mount that contains its future place overlaps.
++ *
++ * Not checked: a second mount of the store that an operator made INSIDE an
++ * unrelated folder. Do not bind-mount store/ into a folder an agent can write.
 + */
 +function overlapsStore(realPath: string): boolean {
 +  const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;
@@ -24787,7 +24790,7 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..b9722d08afd777505c23363cdfc7dcc6
  /**
   * Validate the container path to prevent escaping /workspace/extra/
   */
-@@ -266,6 +329,16 @@ export function validateMount(
+@@ -266,6 +332,16 @@ export function validateMount(
      };
    }
  
@@ -24804,7 +24807,7 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..b9722d08afd777505c23363cdfc7dcc6
    // Check against blocked patterns
    const blockedMatch = matchesBlockedPattern(
      realPath,
-@@ -313,6 +386,13 @@ export function validateMount(
+@@ -313,6 +389,13 @@ export function validateMount(
          },
          'Mount forced to read-only - root does not allow read-write',
        );

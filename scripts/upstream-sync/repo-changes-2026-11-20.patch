@@ -241,20 +241,21 @@ index 0000000000000000000000000000000000000000..bef0b77d9912549001a7f9067ca08d7c
 +  return webToolsEnabled(env) ? [] : [...WEB_TOOLS];
 +}
 diff --git a/container/agent-runner/src/index.ts b/container/agent-runner/src/index.ts
-index 3d29372e6432a3e0b61da58dd4ed769482c6dd70..8685b2de3698e047da856b45958a88d36004b4a8 100644
+index 3d29372e6432a3e0b61da58dd4ed769482c6dd70..a2ca3dad118a0e78e1000ceca4ef704f756d7617 100644
 --- a/container/agent-runner/src/index.ts
 +++ b/container/agent-runner/src/index.ts
-@@ -23,7 +23,9 @@ import {
+@@ -23,7 +23,10 @@ import {
    PreCompactHookInput,
  } from '@anthropic-ai/claude-agent-sdk';
  import { fileURLToPath } from 'url';
 +import { disallowedTools, normalAllowedTools } from './allowed-tools.js';
  import { createAgentHooks } from './protected-write-guard.js';
 +import { syncFromUpstream } from './kb-upstream.js';
++import { deliveryRepairOptions } from './repair-safety.js';
  
  interface ContainerInput {
    prompt: string;
-@@ -101,27 +103,7 @@ const IPC_INPUT_DIR = '/workspace/ipc/input';
+@@ -101,27 +104,7 @@ const IPC_INPUT_DIR = '/workspace/ipc/input';
  const IPC_INPUT_CLOSE_SENTINEL = path.join(IPC_INPUT_DIR, '_close');
  const IPC_POLL_MS = 500;
  
@@ -283,7 +284,7 @@ index 3d29372e6432a3e0b61da58dd4ed769482c6dd70..8685b2de3698e047da856b45958a88d3
  
  /**
   * Push-based async iterable for streaming user messages to the SDK.
-@@ -586,6 +568,9 @@ async function runQuery(
+@@ -586,6 +569,9 @@ async function runQuery(
            }
          : undefined,
        allowedTools: isDeliveryRepair ? [] : NORMAL_ALLOWED_TOOLS,
@@ -293,7 +294,16 @@ index 3d29372e6432a3e0b61da58dd4ed769482c6dd70..8685b2de3698e047da856b45958a88d3
        env: sdkEnv,
        permissionMode: 'bypassPermissions',
        allowDangerouslySkipPermissions: true,
-@@ -728,6 +713,8 @@ async function main(): Promise<void> {
+@@ -594,6 +580,8 @@ async function runQuery(
+       hooks: isDeliveryRepair
+         ? createAgentHooks()
+         : createAgentHooks(createPreCompactHook(containerInput.assistantName)),
++      // Last, so a repair turn's limits win over the values above.
++      ...deliveryRepairOptions(isDeliveryRepair),
+     },
+   })) {
+     messageCount++;
+@@ -728,6 +716,8 @@ async function main(): Promise<void> {
        /* may not exist */
      }
      log(`Received input for group: ${containerInput.groupFolder}`);
@@ -413,6 +423,70 @@ index 0000000000000000000000000000000000000000..f20bc7aeb78c3e8739693a3d3ac173b6
 +  } catch {
 +    return 'failed';
 +  }
++}
+diff --git a/container/agent-runner/src/protected-write-guard.ts b/container/agent-runner/src/protected-write-guard.ts
+index b7a467ea1e525bfdf167740fe64b89f01de1b6a7..02e7e6fc18420c5f54cf24e9d17b12144a3ce695 100644
+--- a/container/agent-runner/src/protected-write-guard.ts
++++ b/container/agent-runner/src/protected-write-guard.ts
+@@ -78,8 +78,9 @@ export function createProtectedWriteGuard(): HookCallback {
+ 
+ // The protected-write guard is registered for EVERY session type. Omitting
+ // preCompactHook (delivery-repair sessions) drops only the compaction hook —
+-// `allowedTools` is auto-allow-only, not a restriction, so Write/Edit remain
+-// usable in delivery-repair mode and must stay guarded.
++// `allowedTools` is auto-allow-only, not a restriction. Delivery-repair turns
++// get no tools at all (repair-safety.ts) and read-only mounts (host); the
++// guard stays registered as one more layer.
+ export function createAgentHooks(
+   preCompactHook?: HookCallback,
+   protectedWriteGuard = createProtectedWriteGuard(),
+diff --git a/container/agent-runner/src/repair-safety.ts b/container/agent-runner/src/repair-safety.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..f8400c892143c76067e0f8461cae631bec7bebee
+--- /dev/null
++++ b/container/agent-runner/src/repair-safety.ts
+@@ -0,0 +1,42 @@
++/**
++ * Options for a delivery-repair turn, which may only reformat a reply the
++ * delivery gate rejected. `allowedTools: []` does not enforce that on its
++ * own: it only lists the tools to approve without asking, and under
++ * `bypassPermissions` every other built-in tool still runs. These options
++ * remove the tools themselves: `tools: []` disables every built-in tool, the
++ * tools that write, run commands or reach outside are also disallowed by
++ * name, permission bypass is off, and no settings or MCP servers load.
++ *
++ * Spread these last into the query options so they win over the normal
++ * values. The host mounts every repo, group and store path read-only for
++ * these turns as well (src/container-runner.ts).
++ */
++export const REPAIR_DISALLOWED_TOOLS = [
++  'Bash',
++  'Write',
++  'Edit',
++  'MultiEdit',
++  'NotebookEdit',
++  'Task',
++  'TodoWrite',
++  'WebFetch',
++  'WebSearch',
++  'Skill',
++  'SendMessage',
++  'TeamCreate',
++  'TeamDelete',
++];
++
++export function deliveryRepairOptions(isDeliveryRepair: boolean) {
++  if (!isDeliveryRepair) return {};
++  return {
++    tools: [] as string[],
++    allowedTools: [] as string[],
++    disallowedTools: [...REPAIR_DISALLOWED_TOOLS],
++    permissionMode: 'default' as const,
++    allowDangerouslySkipPermissions: false,
++    settingSources: [],
++    mcpServers: {},
++    strictMcpConfig: true,
++  };
 +}
 diff --git a/container/foundry-compat.Dockerfile b/container/foundry-compat.Dockerfile
 new file mode 100644
@@ -766,6 +840,35 @@ index c1227beb1a772781bbfe650a3d8199fa86f81b11..d8f8efa36545f7eb7f483a72ce41e400
  - Read and write files in your workspace
  - Run bash commands in your sandbox
  - Schedule tasks to run later or on a recurring basis
+diff --git a/groups/main/references/admin-operations.md b/groups/main/references/admin-operations.md
+index 80077be57468075ccf13d6039cdac1c99bb61b1b..771da9db88f6440014fe6c8ac16be2e8de3afcc4 100644
+--- a/groups/main/references/admin-operations.md
++++ b/groups/main/references/admin-operations.md
+@@ -1,20 +1,20 @@
+ # Runtime procedures
+ 
+ Created: 2026-11-15
+-Last Updated: 2026-11-15
++Last Updated: 2026-12-15
+ 
+ ## Container Mounts
+ 
+-Main has read-only access to the project, read-write access to the store (SQLite DB), and read-write access to its group folder:
++Main has read-only access to the project, read-only access to the store (SQLite DB), and read-write access to its group folder. Only the host writes the store: ask for a change with an IPC tool (`schedule_task`, `update_task`, `register_group` and the others), never with direct SQL:
+ 
+ | Container Path | Host Path | Access |
+ |----------------|-----------|--------|
+ | `/workspace/project` | Project root | read-only |
+-| `/workspace/project/store` | `store/` | read-write |
++| `/workspace/project/store` | `store/` | read-only |
+ | `/workspace/group` | `groups/main/` | read-write |
+ 
+ Key paths inside the container:
+-- `/workspace/project/store/messages.db` - SQLite database (read-write)
++- `/workspace/project/store/messages.db` - SQLite database (read-only, for diagnostics)
+ - `/workspace/project/store/messages.db` (registered_groups table) - Group config
+ - `/workspace/project/groups/` - All group folders
+ 
 diff --git a/package-lock.json b/package-lock.json
 index 045eb05e88b529625f762b0a0e79af8e0ee5c55e..91f1ab7a9f3a294bb5b469a144d6474f24404659 100644
 --- a/package-lock.json
@@ -13206,7 +13309,7 @@ index 0000000000000000000000000000000000000000..1a2575c782a551531e44583c06b31c73
 +  });
 +});
 diff --git a/src/container-runner.test.ts b/src/container-runner.test.ts
-index f6907ab5ca3dcd05043e248a4db9644d35356302..72f4f4c97336e56df0bfeb445c1f6104597222e0 100644
+index f6907ab5ca3dcd05043e248a4db9644d35356302..090ac7ef96ae6d782c038f705bed167bb4ed6c78 100644
 --- a/src/container-runner.test.ts
 +++ b/src/container-runner.test.ts
 @@ -37,6 +37,8 @@ vi.mock('fs', async () => {
@@ -13218,7 +13321,15 @@ index f6907ab5ca3dcd05043e248a4db9644d35356302..72f4f4c97336e56df0bfeb445c1f6104
        writeFileSync: vi.fn(),
        readFileSync: vi.fn(() => ''),
        readdirSync: vi.fn(() => []),
-@@ -154,6 +156,32 @@ describe('container-runner timeout behavior', () => {
+@@ -115,6 +117,7 @@ import { spawn } from 'child_process';
+ import { logger } from './logger.js';
+ import { registerProxyCaller, revokeProxyCaller } from './credential-proxy.js';
+ import { writeFileInTree } from './host-fs-safety.js';
++import { validateAdditionalMounts } from './mount-security.js';
+ import {
+   runContainerAgent,
+   ContainerOutput,
+@@ -154,6 +157,32 @@ describe('container-runner timeout behavior', () => {
      vi.useRealTimers();
    });
  
@@ -13251,7 +13362,85 @@ index f6907ab5ca3dcd05043e248a4db9644d35356302..72f4f4c97336e56df0bfeb445c1f6104
    it('registers a unique caller token, passes it to Claude, and revokes on close without logging it', async () => {
      const resultPromise = runContainerAgent(testGroup, testInput, () => {});
      const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
-@@ -323,7 +351,17 @@ describe('container agent mode contract', () => {
+@@ -177,6 +206,77 @@ describe('container-runner timeout behavior', () => {
+     );
+   });
+ 
++  it('mounts the operational store read-only in a main turn', async () => {
++    const resultPromise = runContainerAgent(
++      testGroup,
++      { ...testInput, isMain: true },
++      () => {},
++    );
++    const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
++    expect(
++      args.filter((arg) => arg.includes(':/workspace/project/store')),
++    ).toEqual([`${process.cwd()}/store:/workspace/project/store:ro`]);
++    fakeProc.emit('close', 0);
++    await vi.advanceTimersByTimeAsync(10);
++    await resultPromise;
++  });
++
++  describe('delivery-repair turn', () => {
++    const extraMount = {
++      hostPath: '/srv/kb-checkout',
++      containerPath: '/workspace/extra/kb-checkout',
++      readonly: false,
++    };
++    const groupWithMount: RegisteredGroup = {
++      ...testGroup,
++      containerConfig: {
++        additionalMounts: [{ hostPath: '/srv/kb-checkout', readonly: false }],
++      },
++    };
++
++    async function volumesFor(agentMode: 'normal' | 'delivery-repair') {
++      vi.mocked(validateAdditionalMounts).mockReturnValueOnce([
++        { ...extraMount },
++      ]);
++      const resultPromise = runContainerAgent(
++        groupWithMount,
++        { ...testInput, isMain: true, agentMode },
++        () => {},
++      );
++      const args = vi.mocked(spawn).mock.calls.at(-1)?.[1] as string[];
++      fakeProc.emit('close', 0);
++      await vi.advanceTimersByTimeAsync(10);
++      await resultPromise;
++      return args.filter((_, i) => i > 0 && args[i - 1] === '-v');
++    }
++
++    it('keeps the normal writable mounts in a normal turn', async () => {
++      // Control for the test below: the same group and mount, normal mode.
++      const volumes = await volumesFor('normal');
++      expect(volumes).toContain(
++        '/srv/kb-checkout:/workspace/extra/kb-checkout',
++      );
++      expect(volumes.some((v) => v.endsWith(':/workspace/group'))).toBe(true);
++    });
++
++    it('mounts everything read-only except the IPC and session dirs', async () => {
++      const volumes = await volumesFor('delivery-repair');
++      expect(volumes).toContain(
++        '/srv/kb-checkout:/workspace/extra/kb-checkout:ro',
++      );
++      expect(volumes.some((v) => v.endsWith(':/workspace/group:ro'))).toBe(
++        true,
++      );
++      expect(
++        volumes.some((v) => v.endsWith(':/workspace/project/store:ro')),
++      ).toBe(true);
++      const writable = volumes
++        .filter((v) => !v.endsWith(':ro'))
++        .map((v) => v.split(':')[1]);
++      expect(writable.sort()).toEqual(['/home/node/.claude', '/workspace/ipc']);
++    });
++  });
++
+   it('mounts saved Telegram sources read-only and only for the current group', async () => {
+     vi.mocked(fs.existsSync).mockImplementation((p) =>
+       String(p).includes('/telegram-uploads/'),
+@@ -323,7 +423,17 @@ describe('container agent mode contract', () => {
      expect(source).toContain(
        'mcpServers: isDeliveryRepair ? {} : normalMcpServers',
      );
@@ -13270,8 +13459,56 @@ index f6907ab5ca3dcd05043e248a4db9644d35356302..72f4f4c97336e56df0bfeb445c1f6104
      expect(source).toContain('nanoclaw: {');
  
      const hostSource = actualFs.readFileSync('src/container-runner.ts', 'utf8');
+@@ -331,6 +441,47 @@ describe('container agent mode contract', () => {
+       "input.forceRunnerRefresh === true || input.agentMode === 'delivery-repair'",
+     );
+   });
++
++  it('removes the tools from a delivery-repair turn, not only their approval', async () => {
++    // allowedTools: [] only withdraws the automatic approval; under
++    // bypassPermissions every built-in tool would still run.
++    const runnerModule = '../container/agent-runner/src/repair-safety.js';
++    const { deliveryRepairOptions } = await import(
++      /* @vite-ignore */ runnerModule
++    );
++    const o = deliveryRepairOptions(true);
++    expect(o.tools).toEqual([]);
++    expect(o.allowedTools).toEqual([]);
++    for (const tool of [
++      'Bash',
++      'Write',
++      'Edit',
++      'MultiEdit',
++      'NotebookEdit',
++      'Task',
++      'WebFetch',
++      'WebSearch',
++    ]) {
++      expect(o.disallowedTools).toContain(tool);
++    }
++    expect(o.permissionMode).toBe('default');
++    expect(o.allowDangerouslySkipPermissions).toBe(false);
++    expect(o.settingSources).toEqual([]);
++    expect(o.mcpServers).toEqual({});
++    expect(o.strictMcpConfig).toBe(true);
++    expect(deliveryRepairOptions(false)).toEqual({});
++
++    // Spread last into the query options, so it wins over the bypass and
++    // the normal tool list.
++    const actualFs = await vi.importActual<typeof import('fs')>('fs');
++    const source = actualFs.readFileSync(
++      'container/agent-runner/src/index.ts',
++      'utf8',
++    );
++    expect(source).toMatch(
++      /\.\.\.deliveryRepairOptions\(isDeliveryRepair\),\s*\},\s*\}\)\)/,
++    );
++  });
+ });
+ 
+ describe('writeTasksSnapshot', () => {
 diff --git a/src/container-runner.ts b/src/container-runner.ts
-index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca0242b220e7c 100644
+index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..b28ba913c838be2fa0116b01a4f75ddd5dfcc784 100644
 --- a/src/container-runner.ts
 +++ b/src/container-runner.ts
 @@ -25,6 +25,11 @@ import {
@@ -13301,7 +13538,42 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
  import {
    CONTAINER_WORKING_CONTEXT_DIR,
    getWorkingContextDir,
-@@ -288,7 +300,7 @@ function buildVolumeMounts(
+@@ -118,6 +130,7 @@ function buildVolumeMounts(
+   group: RegisteredGroup,
+   isMain: boolean,
+   forceRunnerRefresh = false,
++  deliveryRepair = false,
+ ): VolumeMount[] {
+   const mounts: VolumeMount[] = [];
+   const projectRoot = process.cwd();
+@@ -136,7 +149,7 @@ function buildVolumeMounts(
+ 
+   if (isMain) {
+     // Main gets the project root read-only. Writable paths the agent needs
+-    // (store, group folder, IPC, .claude/) are mounted separately below.
++    // (group folder, IPC, .claude/) are mounted separately below.
+     // Read-only prevents the agent from modifying host application code
+     // (src/, dist/, package.json, etc.) which would bypass the sandbox
+     // entirely on next restart.
+@@ -157,13 +170,14 @@ function buildVolumeMounts(
+       });
+     }
+ 
+-    // Main gets writable access to the store (SQLite DB) so it can
+-    // query and write to the database directly.
++    // The store (SQLite: outbox, delivery state, tasks, registered groups)
++    // is read-only for diagnostics. Only the host writes it; the agent asks
++    // for changes through its IPC tools.
+     const storeDir = path.join(projectRoot, 'store');
+     mounts.push({
+       hostPath: storeDir,
+       containerPath: '/workspace/project/store',
+-      readonly: false,
++      readonly: true,
+     });
+ 
+     // Main also gets its group folder as the working directory
+@@ -288,7 +302,7 @@ function buildVolumeMounts(
    // RC-018: pinned allowlist for the container's send_email precheck. Its
    // own READ-ONLY mount, so a prompt-injected agent cannot rewrite the
    // snapshot its tool judges from.
@@ -13310,7 +13582,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    // at /home/node/.claude), so no alias path can rewrite it.
    const allowlistSnapshotDir = path.join(
      DATA_DIR,
-@@ -308,9 +320,8 @@ function buildVolumeMounts(
+@@ -308,9 +322,8 @@ function buildVolumeMounts(
      readonly: true,
    });
  
@@ -13322,7 +13594,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    const agentRunnerSrc = path.join(
      projectRoot,
      'container',
-@@ -321,27 +332,35 @@ function buildVolumeMounts(
+@@ -321,27 +334,35 @@ function buildVolumeMounts(
      DATA_DIR,
      'sessions',
      group.folder,
@@ -13374,11 +13646,13 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    });
  
    // Additional mounts validated against external allowlist (tamper-proof from containers)
-@@ -351,7 +370,11 @@ function buildVolumeMounts(
+@@ -350,17 +371,34 @@ function buildVolumeMounts(
+       group.containerConfig.additionalMounts,
        group.name,
        isMain,
-     );
+-    );
 -    mounts.push(...validatedMounts);
++    ).map((m) => (deliveryRepair ? { ...m, readonly: true } : m));
 +    // No extra mount may reach a host-owned git repository, and a container
 +    // that has the checkout writable gets the host's read-only export to
 +    // pull from (host-repo.ts).
@@ -13386,8 +13660,23 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
 +    mounts.push(...safeMounts, ...exportMountsFor(safeMounts));
    }
  
-   return mounts;
-@@ -361,6 +384,7 @@ function buildContainerArgs(
+-  return mounts;
++  if (!deliveryRepair) return mounts;
++  // A delivery-repair turn only reformats a rejected reply, and its input is
++  // shaped by inbound mail. Nothing it can reach is writable except the two
++  // paths the runner itself needs: the IPC dir (input and close sentinel)
++  // and the SDK session dir. The runner also removes every tool from the
++  // turn (container/agent-runner/src/repair-safety.ts); this is the host-side
++  // layer behind it.
++  return mounts.map((m) =>
++    m.containerPath === '/workspace/ipc' ||
++    m.containerPath === '/home/node/.claude'
++      ? m
++      : { ...m, readonly: true },
++  );
+ }
+ 
+ function buildContainerArgs(
    mounts: VolumeMount[],
    containerName: string,
    proxyToken: string,
@@ -13395,7 +13684,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
  ): string[] {
    const args: string[] = ['run', '-i', '--rm', '--name', containerName];
  
-@@ -368,24 +392,52 @@ function buildContainerArgs(
+@@ -368,24 +406,52 @@ function buildContainerArgs(
    args.push('-e', `TZ=${TIMEZONE}`);
  
    // Route API traffic through the credential proxy (containers never see real secrets)
@@ -13465,7 +13754,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    }
  
    // Per-call-site model config: forward the model knobs into the container
-@@ -398,13 +450,17 @@ function buildContainerArgs(
+@@ -398,13 +464,17 @@ function buildContainerArgs(
      'NANOCLAW_GATE_MODEL',
      'NANOCLAW_AGENT_EFFORT',
    ]) {
@@ -13485,7 +13774,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    args.push(...hostGatewayArgs());
  
    // Run as host user so bind-mounted files are accessible.
-@@ -417,6 +473,11 @@ function buildContainerArgs(
+@@ -417,6 +487,11 @@ function buildContainerArgs(
      args.push('-e', 'HOME=/home/node');
    }
  
@@ -13497,7 +13786,12 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
    for (const mount of mounts) {
      if (mount.readonly) {
        args.push(...readonlyMountArgs(mount.hostPath, mount.containerPath));
-@@ -449,13 +510,25 @@ export async function runContainerAgent(
+@@ -445,17 +520,30 @@ export async function runContainerAgent(
+     group,
+     input.isMain,
+     input.forceRunnerRefresh === true || input.agentMode === 'delivery-repair',
++    input.agentMode === 'delivery-repair',
+   );
    const safeName = group.folder.replace(/[^a-zA-Z0-9-]/g, '-');
    const containerName = `nanoclaw-${safeName}-${Date.now()}`;
    const proxyToken = randomBytes(32).toString('hex');
@@ -13529,7 +13823,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
      .join(' ');
  
    logger.debug(
-@@ -477,6 +550,7 @@ export async function runContainerAgent(
+@@ -477,6 +565,7 @@ export async function runContainerAgent(
        containerName,
        mountCount: mounts.length,
        isMain: input.isMain,
@@ -13537,7 +13831,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
      },
      'Spawning container agent',
    );
-@@ -486,7 +560,9 @@ export async function runContainerAgent(
+@@ -486,7 +575,9 @@ export async function runContainerAgent(
    ensureDirInTree(groupDir, 'logs');
  
    return new Promise((resolve) => {
@@ -13548,7 +13842,7 @@ index 75cde6951329b2ab4a4dee718b9bb946894ef6bb..1b2f01ea8683ae2f53e0689e309ca024
      const container = spawn(CONTAINER_RUNTIME_BIN, containerArgs, {
        stdio: ['pipe', 'pipe', 'pipe'],
      });
-@@ -674,6 +750,7 @@ export async function runContainerAgent(
+@@ -674,6 +765,7 @@ export async function runContainerAgent(
          `Timestamp: ${new Date().toISOString()}`,
          `Group: ${group.name}`,
          `IsMain: ${input.isMain}`,
@@ -24217,8 +24511,201 @@ index 0000000000000000000000000000000000000000..7a3f0e82241c415d31d38b10c22908f8
 +    expect(result.allowed).toBe(true);
 +  });
 +});
+diff --git a/src/mount-security-store.test.ts b/src/mount-security-store.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..c656eb336a5d56a952b9587c1b69ae902e718664
+--- /dev/null
++++ b/src/mount-security-store.test.ts
+@@ -0,0 +1,187 @@
++/**
++ * The operational store (store/) is host-owned: an additional mount that is
++ * the store, sits inside it or contains it is forced read-only, whatever the
++ * mount allowlist says.
++ */
++import fs from 'fs';
++import path from 'path';
++
++import { afterAll, describe, expect, it, vi } from 'vitest';
++
++const { root, storeDir, allowlistPath, configDir } = vi.hoisted(() => {
++  // eslint-disable-next-line @typescript-eslint/no-require-imports
++  const nodeFs = require('fs') as typeof import('fs');
++  // eslint-disable-next-line @typescript-eslint/no-require-imports
++  const nodeOs = require('os') as typeof import('os');
++  // eslint-disable-next-line @typescript-eslint/no-require-imports
++  const nodePath = require('path') as typeof import('path');
++  const dir = nodeFs.realpathSync(
++    nodeFs.mkdtempSync(nodePath.join(nodeOs.tmpdir(), 'mount-store-')),
++  );
++  return {
++    root: dir,
++    storeDir: nodePath.join(dir, 'project', 'store'),
++    allowlistPath: nodePath.join(dir, 'settings', 'mount-allowlist.json'),
++    configDir: nodePath.join(dir, 'settings'),
++  };
++});
++
++const config = vi.hoisted(() => ({ storeDir: '' }));
++
++vi.mock('./config.js', () => ({
++  HOST_CONFIG_DIR: configDir,
++  MOUNT_ALLOWLIST_PATH: allowlistPath,
++  get STORE_DIR() {
++    return config.storeDir || storeDir;
++  },
++}));
++
++vi.mock('./logger.js', () => ({
++  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
++}));
++
++import { validateMount } from './mount-security.js';
++
++const sibling = path.join(root, 'project', 'notes');
++fs.mkdirSync(path.join(storeDir, 'eval-runs'), { recursive: true });
++fs.mkdirSync(sibling, { recursive: true });
++fs.mkdirSync(configDir, { recursive: true });
++fs.symlinkSync(storeDir, path.join(root, 'store-link'));
++// A legal folder name inside the store that starts with two dots.
++fs.mkdirSync(path.join(storeDir, '..archive'), { recursive: true });
++// A sibling whose name starts with the store's name.
++fs.mkdirSync(path.join(root, 'project', 'store-old'), { recursive: true });
++// The root admits the link too, which sits beside project/. The settings
++// folder is inside it, and only refused as a mount of its own.
++fs.writeFileSync(
++  allowlistPath,
++  JSON.stringify({
++    allowedRoots: [{ path: root, allowReadWrite: true }],
++    blockedPatterns: [],
++    nonMainReadOnly: false,
++  }),
++);
++
++afterAll(() => {
++  fs.rmSync(root, { recursive: true, force: true });
++});
++
++describe('additional mounts and the operational store', () => {
++  it('lets the main group mount an unrelated folder read-write', () => {
++    // Control: the allowlist in this fixture does grant read-write.
++    const result = validateMount({ hostPath: sibling, readonly: false }, true);
++    expect(result.allowed).toBe(true);
++    expect(result.effectiveReadonly).toBe(false);
++  });
++
++  it.each([
++    ['the store itself', storeDir],
++    ['a folder inside the store', path.join(storeDir, 'eval-runs')],
++    ['a folder that contains the store', path.join(root, 'project')],
++    ['a link to the store', path.join(root, 'store-link')],
++    ['a store folder named ..archive', path.join(storeDir, '..archive')],
++  ])('forces %s to read-only', (_label, hostPath) => {
++    const result = validateMount(
++      { hostPath, containerPath: 'extra', readonly: false },
++      true,
++    );
++    expect(result.allowed).toBe(true);
++    expect(result.effectiveReadonly).toBe(true);
++  });
++
++  it('keeps a sibling whose name starts with the store name read-write', () => {
++    const result = validateMount(
++      { hostPath: path.join(root, 'project', 'store-old'), readonly: false },
++      true,
++    );
++    expect(result.effectiveReadonly).toBe(false);
++  });
++
++  it('compares folders by identity, not by how the path is spelled', () => {
++    // Stand-in for a second name of the store (a bind mount, a
++    // case-insensitive filesystem): the path differs, the inode is the same.
++    const realStat = fs.statSync;
++    const spy = vi
++      .spyOn(fs, 'statSync')
++      .mockImplementation(((p: fs.PathLike, ...rest: unknown[]) =>
++        (realStat as (...a: unknown[]) => fs.Stats)(
++          String(p) === sibling ? storeDir : p,
++          ...rest,
++        )) as typeof fs.statSync);
++    try {
++      const result = validateMount(
++        { hostPath: sibling, readonly: false },
++        true,
++      );
++      expect(result.effectiveReadonly).toBe(true);
++    } finally {
++      spy.mockRestore();
++    }
++  });
++
++  it('forces read-only when the store cannot be looked up', () => {
++    const realStat = fs.statSync;
++    const spy = vi.spyOn(fs, 'statSync').mockImplementation(((
++      p: fs.PathLike,
++      ...rest: unknown[]
++    ) => {
++      if (String(p) === storeDir) throw new Error('EIO');
++      return (realStat as (...a: unknown[]) => fs.Stats)(p, ...rest);
++    }) as typeof fs.statSync);
++    try {
++      const result = validateMount(
++        { hostPath: sibling, readonly: false },
++        true,
++      );
++      expect(result.allowed).toBe(true);
++      expect(result.effectiveReadonly).toBe(true);
++    } finally {
++      spy.mockRestore();
++    }
++  });
++
++  describe('before the host has created the store', () => {
++    const future = path.join(root, 'project', 'later', 'store');
++
++    it('keeps an unrelated folder read-write', () => {
++      config.storeDir = future;
++      try {
++        const result = validateMount(
++          { hostPath: sibling, readonly: false },
++          true,
++        );
++        expect(result.effectiveReadonly).toBe(false);
++      } finally {
++        config.storeDir = '';
++      }
++    });
++
++    it('forces a folder that will contain the store to read-only', () => {
++      config.storeDir = future;
++      try {
++        const result = validateMount(
++          { hostPath: path.join(root, 'project'), readonly: false },
++          true,
++        );
++        expect(result.effectiveReadonly).toBe(true);
++      } finally {
++        config.storeDir = '';
++      }
++    });
++
++    it('forces read-only when the store is a link that leads nowhere', () => {
++      const dangling = path.join(root, 'project', 'dangling-store');
++      fs.symlinkSync(path.join(root, 'nowhere'), dangling);
++      config.storeDir = dangling;
++      try {
++        const result = validateMount(
++          { hostPath: sibling, readonly: false },
++          true,
++        );
++        expect(result.effectiveReadonly).toBe(true);
++      } finally {
++        config.storeDir = '';
++      }
++    });
++  });
++});
 diff --git a/src/mount-security.ts b/src/mount-security.ts
-index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..57ee4522efdfd956fc78967ec7a6cfd87d7fe706 100644
+index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..fd8c2f8427a5a67fed090d2f6323cc429d40b740 100644
 --- a/src/mount-security.ts
 +++ b/src/mount-security.ts
 @@ -9,7 +9,7 @@
@@ -24226,11 +24713,11 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..57ee4522efdfd956fc78967ec7a6cfd8
  import os from 'os';
  import path from 'path';
 -import { MOUNT_ALLOWLIST_PATH } from './config.js';
-+import { HOST_CONFIG_DIR, MOUNT_ALLOWLIST_PATH } from './config.js';
++import { HOST_CONFIG_DIR, MOUNT_ALLOWLIST_PATH, STORE_DIR } from './config.js';
  import { logger } from './logger.js';
  import { AdditionalMount, AllowedRoot, MountAllowlist } from './types.js';
  
-@@ -191,6 +191,20 @@ function findAllowedRoot(
+@@ -191,6 +191,72 @@ function findAllowedRoot(
    return null;
  }
  
@@ -24248,10 +24735,62 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..57ee4522efdfd956fc78967ec7a6cfd8
 +  return inside(realPath, configDir) || inside(configDir, realPath);
 +}
 +
++/**
++ * True when `realPath` is the operational store (store/), sits inside it, or
++ * contains it. The store holds the host's outbox, delivery state, tasks and
++ * registered groups, and only the host writes it: an additional mount must
++ * never be a second, writable way into it.
++ *
++ * Folders are compared by identity (device and inode), not by how a path is
++ * spelled, so a second name for the store (a bind mount, a case-insensitive
++ * filesystem) still counts. Any lookup that fails counts as an overlap. The
++ * one exception is a store that does not exist yet (the host creates it at
++ * its first start): then only a mount that contains its future place overlaps.
++ *
++ * Not checked: a second mount of the store that an operator made INSIDE an
++ * unrelated folder. Do not bind-mount store/ into a folder an agent can write.
++ */
++function overlapsStore(realPath: string): boolean {
++  const same = (a: fs.Stats, b: fs.Stats) => a.dev === b.dev && a.ino === b.ino;
++  try {
++    const target = fs.statSync(realPath);
++    const store = fs.statSync(STORE_DIR, { throwIfNoEntry: false });
++    if (store) {
++      // The mount is the store or sits inside it: one of its folders is the
++      // store. The mount contains the store: one of the store's folders is
++      // the mount.
++      return (
++        ancestors(realPath).some((dir) => same(fs.statSync(dir), store)) ||
++        ancestors(fs.realpathSync(STORE_DIR)).some((dir) =>
++          same(fs.statSync(dir), target),
++        )
++      );
++    }
++    // A link that leads nowhere is not "no store": fail closed.
++    if (fs.lstatSync(STORE_DIR, { throwIfNoEntry: false })) return true;
++    return ancestors(path.resolve(STORE_DIR)).some((dir) => {
++      const stat = fs.statSync(dir, { throwIfNoEntry: false });
++      return stat !== undefined && same(stat, target);
++    });
++  } catch {
++    return true;
++  }
++}
++
++/** A folder and every folder above it, up to the filesystem root. */
++function ancestors(dir: string): string[] {
++  const chain = [path.resolve(dir)];
++  for (;;) {
++    const parent = path.dirname(chain[chain.length - 1]);
++    if (parent === chain[chain.length - 1]) return chain;
++    chain.push(parent);
++  }
++}
++
  /**
   * Validate the container path to prevent escaping /workspace/extra/
   */
-@@ -266,6 +280,16 @@ export function validateMount(
+@@ -266,6 +332,16 @@ export function validateMount(
      };
    }
  
@@ -24268,6 +24807,20 @@ index 4a9eb1212816dc5d5ecba1b75f31e5e695ce292f..57ee4522efdfd956fc78967ec7a6cfd8
    // Check against blocked patterns
    const blockedMatch = matchesBlockedPattern(
      realPath,
+@@ -313,6 +389,13 @@ export function validateMount(
+         },
+         'Mount forced to read-only - root does not allow read-write',
+       );
++    } else if (overlapsStore(realPath)) {
++      // The operational store stays host-owned whatever the allowlist says.
++      effectiveReadonly = true;
++      logger.warn(
++        { mount: mount.hostPath },
++        'Mount forced to read-only - it overlaps the operational store',
++      );
+     } else {
+       // Read-write allowed
+       effectiveReadonly = false;
 diff --git a/src/origin-credential.test.ts b/src/origin-credential.test.ts
 new file mode 100644
 index 0000000000000000000000000000000000000000..80d17b11e0bdeb7b59156a54302c4f28f5bdfbdd

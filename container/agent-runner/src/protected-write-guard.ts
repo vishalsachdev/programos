@@ -78,8 +78,9 @@ export function createProtectedWriteGuard(): HookCallback {
 
 // The protected-write guard is registered for EVERY session type. Omitting
 // preCompactHook (delivery-repair sessions) drops only the compaction hook —
-// `allowedTools` is auto-allow-only, not a restriction, so Write/Edit remain
-// usable in delivery-repair mode and must stay guarded.
+// `allowedTools` is auto-allow-only, not a restriction. Delivery-repair turns
+// get no tools at all (repair-safety.ts) and read-only mounts (host); the
+// guard stays registered as one more layer.
 export function createAgentHooks(
   preCompactHook?: HookCallback,
   protectedWriteGuard = createProtectedWriteGuard(),

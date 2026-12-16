@@ -26,6 +26,7 @@ import { fileURLToPath } from 'url';
 import { disallowedTools, normalAllowedTools } from './allowed-tools.js';
 import { createAgentHooks } from './protected-write-guard.js';
 import { syncFromUpstream } from './kb-upstream.js';
+import { deliveryRepairOptions } from './repair-safety.js';
 
 interface ContainerInput {
   prompt: string;
@@ -579,6 +580,8 @@ async function runQuery(
       hooks: isDeliveryRepair
         ? createAgentHooks()
         : createAgentHooks(createPreCompactHook(containerInput.assistantName)),
+      // Last, so a repair turn's limits win over the values above.
+      ...deliveryRepairOptions(isDeliveryRepair),
     },
   })) {
     messageCount++;
